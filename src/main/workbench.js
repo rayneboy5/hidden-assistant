@@ -1,0 +1,855 @@
+'use strict';
+
+/**
+ * 工作台模块
+ *
+ * 两样东西：
+ *  1. 悬浮入口（sidebar）：一个 54×108 的透明小窗，贴在对话面板的**左边**，
+ *     面板开它就在、面板关它就藏，面板移动它跟着走。
+ *  2. 工作台窗口（workbench）：点入口打开的无边框窗口，加载 renderer/workbench。
+ *
+ * 为什么入口必须是独立窗口：面板是 BrowserWindow，里面的 DOM 无法画出窗口边界，
+ * 想「挂在面板外面」只能再开一个窗口，由主进程算坐标。
+ */
+
+const path = require('path');
+const fs = require('fs');
+const { BrowserWindow, ipcMain, screen, shell, dialog, Notification } = require('electron');
+const dataApi = require('./data');
+const reminderApi = require('./reminder');
+const kanbanApi = require('./kanban');
+const cloudSyncApi = require('./cloud-sync');
+
+const SIDEBAR_W = 54;
+const SIDEBAR_H = 108;
+/** 入口与面板之间的缝 —— 面板圆角 16，留 10 看起来才像「贴着的」而不是「撞上的」 */
+const SIDEBAR_GAP = 10;
+/** 与面板顶部对齐时下移一点，视觉重心跟工具条同高 */
+const SIDEBAR_TOP_OFFSET = 14;
+
+const WORKBENCH_W = 1120;
+const WORKBENCH_H = 760;
+const WORKBENCH_MIN_W = 920;
+const WORKBENCH_MIN_H = 620;
+
+const IS_WIN = process.platform === 'win32';
+
+function createWorkbench(options) {
+  const opts = options || {};
+  const rendererRoot = opts.rendererRoot;
+  const preloadRoot = opts.preloadRoot;
+  const getAppVersion = opts.getAppVersion || (() => '0.0.0');
+  const onOpenChat = opts.onOpenChat || (() => {});
+  const onOpenProject = opts.onOpenProject || (() => {});
+  const projectRoot = opts.projectRoot || path.join(__dirname, '..', '..');
+  /** 知识库扫的是工作区根，不是项目根 —— 笔记、记忆都在项目外面 */
+  const kbRoot = opts.kbRoot || path.dirname(projectRoot);
+  const userDataDir = opts.userDataDir || projectRoot;
+  const packaged = Boolean(opts.packaged);
+
+  // 打包版的知识库目录先建出来，否则用户点进「知识库」只看到一片空白
+  if (packaged) {
+    try {
+      fs.mkdirSync(kbRoot, { recursive: true });
+      const seed = path.join(kbRoot, '从这里开始.md');
+      const hasDoc = fs
+        .readdirSync(kbRoot)
+        .some((name) => /\.(md|markdown|txt)$/i.test(name));
+      if (!hasDoc && !fs.existsSync(seed)) {
+        fs.writeFileSync(
+          seed,
+          [
+            '# 从这里开始',
+            '',
+            '这个文件夹是「Saint 的工作台 → 知识库」的检索范围。',
+            '把 Markdown 或 txt 笔记放进来，就能在工作台里按标题和正文搜到（子文件夹也会扫，最多 400 篇）。',
+            '',
+            '## 建议结构',
+            '',
+            '- `质量/` —— MES 缺陷分析、客户投诉、8D 报告',
+            '- `项目/` —— 各项目的说明与交接文档',
+            '- `随手记/` —— 临时笔记',
+            '',
+            '> 这篇说明可以删，删了不影响使用。',
+          ].join('\n'),
+          'utf8'
+        );
+      }
+    } catch (_) {
+      /* 建不了也不影响其他功能 */
+    }
+  }
+
+  let sidebar = null;
+  let win = null;
+  let panelState = null;
+  let placeTimer = null;
+  let sidebarVisible = false;
+  let isDarkTheme = false;
+  let lastBadgeCount = 0;
+  /** 首次打开时贴着面板摆一次；之后用户自己挪过就尊重他的位置 */
+  let placedOnce = false;
+
+  /* ---------------- 提醒 ----------------
+   * 定时任务把数据推到本地接收端（HTTP 或收件箱文件），这里负责落库、
+   * 跑规则、每天到点弹一次汇总。通知点击直接打开工作台。
+   */
+  const reminderStore = reminderApi.createStore({
+    userDataDir,
+    digestTime: opts.digestTime || 830,
+    port: opts.reminderPort || 17321,
+    onNotify: (payload) => {
+      try {
+        if (!Notification.isSupported()) return;
+        const notice = new Notification({
+          title: payload.title || '工作台提醒',
+          body: payload.body || '',
+          silent: false,
+        });
+        notice.on('click', () => show());
+        notice.show();
+      } catch (_) {
+        /* 系统关掉了通知权限就不弹，界面里照样能看到 */
+      }
+    },
+    onOpen: () => show(),
+  });
+
+  const kanbanStore = kanbanApi.createKanbanStore({ userDataDir });
+  const cloudSync = cloudSyncApi.createCloudSync({
+    userDataDir,
+    kbRoot,
+    kanbanStore,
+  });
+
+  /* ---------------- 悬浮入口 ---------------- */
+
+  function createSidebar() {
+    if (sidebar && !sidebar.isDestroyed()) return sidebar;
+
+    sidebar = new BrowserWindow({
+      width: SIDEBAR_W,
+      height: SIDEBAR_H,
+      show: false,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      hasShadow: false,
+      alwaysOnTop: true,
+      backgroundColor: '#00000000',
+      title: 'Saint 的工作台',
+      webPreferences: {
+        preload: path.join(preloadRoot, 'sidebar.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: false,
+      },
+    });
+
+    sidebar.setAlwaysOnTop(true, 'floating');
+    sidebar.loadFile(path.join(rendererRoot, 'sidebar', 'index.html'));
+    sidebar.webContents.on('did-finish-load', () => {
+      notifySidebar(isOpen());
+      notifySidebarTheme();
+      notifySidebarBadge(lastBadgeCount);
+    });
+    sidebar.on('closed', () => {
+      sidebar = null;
+      sidebarVisible = false;
+    });
+
+    return sidebar;
+  }
+
+  /**
+   * 按面板矩形摆入口。
+   * 默认贴左边；面板本来就贴着屏幕左缘时改贴右边（否则入口会被推出屏幕）。
+   */
+  function placeSidebar() {
+    if (!sidebar || sidebar.isDestroyed()) return;
+    if (!panelState || !panelState.rect) return;
+
+    const rect = panelState.rect;
+    const wa = screen.getDisplayMatching(rect).workArea;
+
+    let x = Math.round(rect.x - SIDEBAR_W - SIDEBAR_GAP);
+    if (x < wa.x + 2) {
+      x = Math.round(rect.x + rect.width + SIDEBAR_GAP);
+    }
+
+    const maxY = wa.y + wa.height - SIDEBAR_H;
+    const y = Math.round(Math.min(Math.max(rect.y + SIDEBAR_TOP_OFFSET, wa.y), Math.max(wa.y, maxY)));
+
+    const bounds = { x, y, width: SIDEBAR_W, height: SIDEBAR_H };
+    const current = sidebar.getBounds();
+    if (current.x === bounds.x && current.y === bounds.y && current.width === bounds.width && current.height === bounds.height) {
+      return;
+    }
+    sidebar.setBounds(bounds);
+  }
+
+  /** 拖动面板时 moved 会连发，40ms 一次足够跟手，也不至于让 GPU 一直重排 */
+  function schedulePlace() {
+    if (placeTimer) return;
+    placeTimer = setTimeout(() => {
+      placeTimer = null;
+      placeSidebar();
+    }, 40);
+  }
+
+  function showSidebar() {
+    const target = createSidebar();
+    if (!target) return;
+    if (!panelState || !panelState.rect) return;
+
+    placeSidebar();
+    if (panelState.onTop) target.setAlwaysOnTop(true, 'floating');
+    else target.setAlwaysOnTop(false);
+
+    if (!sidebarVisible) {
+      sidebarVisible = true;
+      // showInactive：入口浮出来但不抢走面板的键盘焦点
+      try {
+        target.showInactive();
+      } catch (_) {
+        target.show();
+      }
+    }
+  }
+
+  function hideSidebar() {
+    if (!sidebar || sidebar.isDestroyed()) {
+      sidebarVisible = false;
+      return;
+    }
+    if (sidebarVisible) {
+      sidebarVisible = false;
+      sidebar.hide();
+    }
+  }
+
+  /* ---------------- 工作台窗口 ---------------- */
+
+  function createWindow() {
+    if (win && !win.isDestroyed()) return win;
+
+    win = new BrowserWindow({
+      width: WORKBENCH_W,
+      height: WORKBENCH_H,
+      minWidth: WORKBENCH_MIN_W,
+      minHeight: WORKBENCH_MIN_H,
+      show: false,
+      frame: false,
+      backgroundColor: '#f4f5f7',
+      title: 'Saint 的工作台',
+      icon: path.join(rendererRoot, '..', '..', 'assets', 'icon.png'),
+      webPreferences: {
+        preload: path.join(preloadRoot, 'workbench.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: false,
+      },
+    });
+
+    win.loadFile(path.join(rendererRoot, 'workbench', 'index.html'));
+    win.center();
+
+    win.on('close', (event) => {
+      if (!win || win.isDestroyed()) return;
+      event.preventDefault();
+      hide();
+    });
+
+    win.on('show', () => notifySidebar(true));
+    win.on('hide', () => notifySidebar(false));
+
+    // 失焦就退出置顶：用户点别处时窗该让开，而不是一直压在所有程序上面
+    win.on('blur', () => {
+      if (win && !win.isDestroyed() && IS_WIN) win.setAlwaysOnTop(false);
+    });
+
+    // 重新点回工作台时恢复同层置顶，避免被对话悬浮窗压住
+    win.on('focus', () => {
+      if (win && !win.isDestroyed() && panelState && panelState.onTop) {
+        win.setAlwaysOnTop(true, 'floating');
+      }
+    });
+
+    win.on('closed', () => {
+      win = null;
+    });
+
+    return win;
+  }
+
+  function notifySidebar(open) {
+    if (sidebar && !sidebar.isDestroyed()) {
+      try {
+        sidebar.webContents.send('sidebar:state', { open: Boolean(open) });
+      } catch (_) {}
+    }
+  }
+
+  function notifySidebarTheme() {
+    if (sidebar && !sidebar.isDestroyed()) {
+      try {
+        sidebar.webContents.send('sidebar:theme', { dark: isDarkTheme });
+      } catch (_) {}
+    }
+  }
+
+  function notifySidebarBadge(count) {
+    lastBadgeCount = Math.max(0, Number(count) || 0);
+    if (sidebar && !sidebar.isDestroyed()) {
+      try {
+        sidebar.webContents.send('sidebar:badge', { count: lastBadgeCount });
+      } catch (_) {}
+    }
+  }
+
+  function setTheme(dark) {
+    isDarkTheme = Boolean(dark);
+    notifySidebarTheme();
+    return isDarkTheme;
+  }
+
+  /**
+   * 首次打开时贴着面板的左边（工作台在左、对话在右），放不下才居中。
+   * 只在第一次生效：之后用户把窗口拖到哪儿就是哪儿。
+   */
+  function placeNextToPanel() {
+    if (!win || win.isDestroyed()) return;
+    if (placedOnce) return;
+    placedOnce = true;
+
+    const size = win.getBounds();
+    if (panelState && panelState.rect) {
+      const rect = panelState.rect;
+      const wa = screen.getDisplayMatching(rect).workArea;
+      // 侧栏在面板左边时，工作台要停到侧栏左边；侧栏在右边（面板贴左缘）就停到面板左边
+      const sidebarOnLeft = rect.x - SIDEBAR_W - SIDEBAR_GAP >= wa.x + 2;
+      const anchorX = sidebarOnLeft ? rect.x - SIDEBAR_W - SIDEBAR_GAP : rect.x;
+      const x = Math.round(anchorX - size.width - 10);
+      const y = Math.round(
+        Math.min(Math.max(rect.y, wa.y), Math.max(wa.y, wa.y + wa.height - size.height))
+      );
+      if (x >= wa.x + 8) {
+        win.setBounds({ x, y, width: size.width, height: size.height });
+        return;
+      }
+    }
+    win.center();
+  }
+
+  function isOpen() {
+    return Boolean(win && !win.isDestroyed() && win.isVisible());
+  }
+
+  function show() {
+    const target = createWindow();
+    if (!target) return false;
+    if (panelState && panelState.onTop) {
+      // 面板是置顶的，工作台必须同层，否则一打开就被面板压住半个身子
+      target.setAlwaysOnTop(true, 'floating');
+    }
+    placeNextToPanel();
+    target.show();
+    target.focus();
+    notifySidebar(true);
+    return true;
+  }
+
+  function hide() {
+    if (!win || win.isDestroyed()) return false;
+    win.setAlwaysOnTop(false);
+    win.hide();
+    notifySidebar(false);
+    return true;
+  }
+
+  function toggle() {
+    return isOpen() ? !hide() : show();
+  }
+
+  /* ---------------- 与面板同步 ---------------- */
+
+  /**
+   * @param {{rect:{x:number,y:number,width:number,height:number},onTop:boolean}|null} state
+   */
+  function sync(state) {
+    panelState = state && state.rect ? state : null;
+
+    if (win && !win.isDestroyed()) {
+      try {
+        win.webContents.send('workbench:panel-state', { open: Boolean(panelState) });
+      } catch (_) {}
+    }
+
+    if (!panelState) {
+      hideSidebar();
+      return;
+    }
+
+    if (!sidebarVisible) showSidebar();
+    else {
+      placeSidebar();
+      if (sidebar && !sidebar.isDestroyed()) sidebar.setAlwaysOnTop(Boolean(panelState.onTop), 'floating');
+    }
+  }
+
+  /* ---------------- IPC ---------------- */
+
+  function registerIpc() {
+    ipcMain.on('sidebar:open-workbench', () => {
+      toggle();
+    });
+
+    ipcMain.handle('workbench:info', () => ({
+      appVersion: getAppVersion(),
+      panelVisible: Boolean(panelState),
+      projectRoot,
+      kbRoot,
+      packaged,
+      electron: process.versions.electron,
+      node: process.versions.node,
+      reminderPort: reminderStore.getStatus().port,
+      reminderInbox: reminderStore.getStatus().inbox,
+    }));
+
+    /* ---------------- MES 缺陷数据 ---------------- */
+
+    const mesCacheFile = path.join(userDataDir, 'mes-last.json');
+    const MES_EXT = new Set(['.xlsx', '.xls', '.csv']);
+
+    function importMes(filePath) {
+      const value = String(filePath || '');
+      if (!value) return { ok: false, error: '没有选择文件' };
+      if (!MES_EXT.has(path.extname(value).toLowerCase())) {
+        return { ok: false, error: '只支持 .xlsx / .xls / .csv' };
+      }
+      try {
+        return dataApi.importMesFile(value, { cacheFile: mesCacheFile });
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '解析失败' };
+      }
+    }
+
+    ipcMain.handle('workbench:mes-import', async (event) => {
+      const target = BrowserWindow.fromWebContents(event.sender);
+      const picked = await dialog.showOpenDialog(target && !target.isDestroyed() ? target : undefined, {
+        title: '选择 MES 导出的缺陷记录',
+        buttonLabel: '导入',
+        properties: ['openFile'],
+        filters: [{ name: '表格文件', extensions: ['xlsx', 'xls', 'csv'] }],
+      });
+      if (!picked || picked.canceled || !picked.filePaths.length) {
+        return { ok: false, canceled: true };
+      }
+      return importMes(picked.filePaths[0]);
+    });
+
+    /** 拖拽进来的文件走这条（路径由 preload 的 webUtils 提供） */
+    ipcMain.handle('workbench:mes-file', (_event, filePath) => importMes(filePath));
+
+    ipcMain.handle('workbench:mes-cache', () => dataApi.readJson(mesCacheFile) || null);
+
+    /* ---------------- 项目自检 ---------------- */
+
+    ipcMain.handle('workbench:project-inspect', () => {
+      try {
+        return dataApi.inspectProject({
+          projectRoot,
+          appVersion: getAppVersion(),
+          electronVersion: process.versions.electron,
+          packaged,
+        });
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '读不到项目信息' };
+      }
+    });
+
+    ipcMain.handle('workbench:run-script', (_event, name) => {
+      const script = String(name || '');
+      if (!dataApi.ALLOWED_SCRIPTS.has(script)) {
+        return { ok: false, error: `不允许执行：${script}` };
+      }
+      return dataApi.runScript(projectRoot, script);
+    });
+
+    /* ---------------- 本地知识库 ---------------- */
+
+    ipcMain.handle('workbench:kb-search', async (_event, query) => {
+      try {
+        return await dataApi.searchDocs(kbRoot, String(query || ''));
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '检索失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:open-path', (_event, target) => {
+      // 空路径 = 打开知识库根目录，给「这里还没有笔记」的空状态用
+      if (!target) {
+        shell.openPath(kbRoot).catch(() => {});
+        return { ok: true };
+      }
+      const resolved = path.resolve(kbRoot, String(target || ''));
+      const rel = path.relative(kbRoot, resolved);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false };
+      shell.openPath(resolved).catch(() => {});
+      return { ok: true };
+    });
+
+    ipcMain.handle('workbench:reveal-path', (_event, target) => {
+      const resolved = path.resolve(kbRoot, String(target || ''));
+      const rel = path.relative(kbRoot, resolved);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return { ok: false };
+      shell.showItemInFolder(resolved);
+      return { ok: true };
+    });
+
+    /* ---------------- 提醒 ---------------- */
+
+    ipcMain.handle('workbench:reminder-list', (_event, options) => {
+      try {
+        return reminderStore.list(options || {});
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '读取提醒失败' };
+      }
+    });
+
+    /** 手工粘贴 JSON 或调试用；正常由定时任务推送 */
+    ipcMain.handle('workbench:reminder-ingest', (_event, payload) => {
+      try {
+        return reminderStore.ingest(payload, { via: 'manual', notify: false });
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '写入失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:reminder-done', (_event, payload) => {
+      const data = payload || {};
+      return reminderStore.markDone(String(data.id || ''), data.done !== false);
+    });
+
+    ipcMain.handle('workbench:reminder-read-all', () => reminderStore.markAllRead());
+
+    ipcMain.handle('workbench:reminder-rules-save', (_event, rules) => reminderStore.saveRules(rules));
+
+    ipcMain.handle('workbench:reminder-status', () => {
+      const status = reminderStore.getStatus();
+      return { ok: true, ...status, digest: reminderStore.digest() };
+    });
+
+    ipcMain.on('workbench:reminder-open-inbox', () => {
+      const dir = reminderStore.getInboxDir();
+      try {
+        require('fs').mkdirSync(dir, { recursive: true });
+      } catch (_) {}
+      shell.openPath(dir).catch(() => {});
+    });
+
+    reminderStore.onChange((snap) => {
+      const count = snap && snap.counts ? Number(snap.counts.open) || 0 : 0;
+      notifySidebarBadge(count);
+      if (win && !win.isDestroyed()) {
+        try {
+          win.webContents.send('workbench:reminder-update', snap);
+        } catch (_) {}
+      }
+    });
+
+    // 开始接收推送：本地 HTTP 端口 + 收件箱轮询 + 每日汇总
+    reminderStore.start();
+
+    /* ---------------- 任务看板 ---------------- */
+
+    ipcMain.handle('workbench:kanban-load', () => kanbanStore.load());
+
+    ipcMain.handle('workbench:kanban-save', (_event, payload) => {
+      const snap = kanbanStore.save(payload);
+      if (snap && snap.ok) cloudSync.notifyLocalChange('kanban');
+      return snap;
+    });
+
+    ipcMain.on('workbench:kanban-open-file', () => {
+      const target = kanbanStore.getFilePath();
+      try {
+        if (!fs.existsSync(target)) {
+          kanbanStore.save(kanbanStore.load());
+        }
+        shell.showItemInFolder(target);
+      } catch (_) {}
+    });
+
+    ipcMain.handle('workbench:kanban-pick-file', async (event) => {
+      const target = BrowserWindow.fromWebContents(event.sender);
+      const picked = await dialog.showOpenDialog(target && !target.isDestroyed() ? target : undefined, {
+        title: '选择项目汇报资料',
+        buttonLabel: '附加到项目',
+        properties: ['openFile'],
+        filters: [
+          {
+            name: '汇报资料',
+            extensions: ['docx', 'doc', 'pptx', 'ppt', 'xlsx', 'xls', 'pdf', 'html', 'htm', 'md', 'csv', 'txt'],
+          },
+          { name: '所有文件', extensions: ['*'] },
+        ],
+      });
+      if (!picked || picked.canceled || !picked.filePaths.length) {
+        return { ok: false, canceled: true };
+      }
+      const filePath = picked.filePaths[0];
+      return {
+        ok: true,
+        filePath,
+        name: path.basename(filePath),
+        type: kanbanApi.inferReportType(filePath),
+      };
+    });
+
+    ipcMain.handle('workbench:kanban-open-report', async (_event, target) => {
+      const value = String(target || '').trim();
+      if (!value) return { ok: false, error: '路径为空' };
+      if (/^https?:\/\//i.test(value)) {
+        try {
+          await shell.openExternal(value);
+          return { ok: true };
+        } catch (err) {
+          return { ok: false, error: (err && err.message) || '打开链接失败' };
+        }
+      }
+      if (!fs.existsSync(value)) {
+        return { ok: false, error: '本机找不到该文件或目录' };
+      }
+      try {
+        const errMsg = await shell.openPath(value);
+        return errMsg ? { ok: false, error: errMsg } : { ok: true };
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '打开文件失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:kanban-reveal-report', (_event, target) => {
+      const value = String(target || '').trim();
+      if (!value || /^https?:\/\//i.test(value)) {
+        return { ok: false, error: '仅支持定位本机文件' };
+      }
+      if (!fs.existsSync(value)) {
+        return { ok: false, error: '文件不存在' };
+      }
+      try {
+        shell.showItemInFolder(value);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '定位文件失败' };
+      }
+    });
+
+    kanbanStore.onChange((snap) => {
+      if (win && !win.isDestroyed()) {
+        try {
+          win.webContents.send('workbench:kanban-update', snap);
+        } catch (_) {}
+      }
+    });
+
+    kanbanStore.start();
+
+    /* ---------------- 账号与云同步 ---------------- */
+
+    ipcMain.handle('workbench:state-load', () => ({
+      ok: true,
+      state: cloudSync.loadWorkbenchState(),
+    }));
+
+    ipcMain.handle('workbench:state-save', (_event, payload) => {
+      try {
+        return cloudSync.saveWorkbenchState(payload || {}, { fromCloud: false });
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '保存状态失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:cloud-status', () => ({
+      ok: true,
+      status: cloudSync.getStatus(),
+    }));
+
+    ipcMain.handle('workbench:cloud-sql', () => ({
+      ok: true,
+      sql: cloudSync.getSchemaSql(),
+    }));
+
+    ipcMain.handle('workbench:cloud-set-mode', (_event, mode) => cloudSync.setMode(mode));
+
+    ipcMain.handle('workbench:cloud-supabase-config', (_event, payload) => {
+      try {
+        return cloudSync.saveSupabaseConfig(payload || {});
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '保存配置失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:cloud-supabase-test', async (_event, payload) => {
+      try {
+        return await cloudSync.testSupabase(payload || {});
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '测试失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:cloud-auth-signup', async (_event, payload) => {
+      try {
+        return await cloudSync.signUp(payload || {});
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '注册失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:cloud-auth-signin', async (_event, payload) => {
+      try {
+        return await cloudSync.signIn(payload || {});
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '登录失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:cloud-auth-signout', async () => {
+      try {
+        return await cloudSync.signOut();
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '退出失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:cloud-webdav-config', (_event, payload) => {
+      try {
+        return cloudSync.saveWebdavConfig(payload || {});
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '保存网盘配置失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:cloud-webdav-test', async (_event, payload) => {
+      try {
+        return await cloudSync.testWebdav(payload || {});
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '网盘连接测试失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:cloud-prefs', (_event, payload) => {
+      try {
+        return cloudSync.savePrefs(payload || {});
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '保存同步设置失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:cloud-sync', async (_event, payload) => {
+      try {
+        return await cloudSync.syncNow(payload || {});
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '同步失败' };
+      }
+    });
+
+    ipcMain.on('workbench:cloud-open-conflicts', () => {
+      const dir = path.join(userDataDir, 'conflicts');
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+      } catch (_) {}
+      shell.openPath(dir).catch(() => {});
+    });
+
+    cloudSync.onChange((payload) => {
+      if (win && !win.isDestroyed()) {
+        try {
+          win.webContents.send('workbench:cloud-update', payload);
+        } catch (_) {}
+      }
+    });
+
+    cloudSync.start();
+
+    ipcMain.handle('workbench:prefs-get', () =>
+      typeof opts.getPrefs === 'function' ? opts.getPrefs() : null
+    );
+
+    ipcMain.handle('workbench:prefs-set', (_event, payload) =>
+      typeof opts.setPref === 'function' ? opts.setPref(payload || {}) : null
+    );
+
+    // 不强制隐藏工作台，方便并排对照着 AI 对话工作
+    ipcMain.on('workbench:open-chat', () => {
+      onOpenChat();
+    });
+
+    ipcMain.on('workbench:open-project', () => {
+      onOpenProject();
+    });
+
+    ipcMain.on('workbench:open-external', (_event, url) => {
+      const value = String(url || '');
+      if (!/^https?:\/\//i.test(value)) return;
+      shell.openExternal(value).catch(() => {});
+    });
+
+    ipcMain.on('workbench:minimize', (event) => {
+      const target = BrowserWindow.fromWebContents(event.sender);
+      if (target && !target.isDestroyed()) target.minimize();
+    });
+
+    ipcMain.on('workbench:close', (event) => {
+      const target = BrowserWindow.fromWebContents(event.sender);
+      if (target && target === win) hide();
+    });
+  }
+
+  function destroy() {
+    if (placeTimer) {
+      clearTimeout(placeTimer);
+      placeTimer = null;
+    }
+    try {
+      reminderStore.stop();
+    } catch (_) {}
+    try {
+      kanbanStore.stop();
+    } catch (_) {}
+    try {
+      cloudSync.stop();
+    } catch (_) {}
+    if (sidebar && !sidebar.isDestroyed()) sidebar.destroy();
+    if (win && !win.isDestroyed()) win.destroy();
+    sidebar = null;
+    win = null;
+  }
+
+  return {
+    sync,
+    schedulePlace,
+    show,
+    hide,
+    toggle,
+    isOpen,
+    setTheme,
+    registerIpc,
+    destroy,
+    getSidebar: () => sidebar,
+    getWindow: () => win,
+  };
+}
+
+module.exports = {
+  createWorkbench,
+  SIDEBAR_W,
+  SIDEBAR_H,
+  SIDEBAR_GAP,
+};

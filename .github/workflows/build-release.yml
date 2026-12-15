@@ -1,0 +1,138 @@
+name: Build & Release (Windows + Android)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows (.exe & portable zip)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build Windows app and installer
+        run: npm run build:win
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $zipPath = "dist/HiddenAssistant-portable-windows.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path "dist/win-unpacked/*" -DestinationPath $zipPath -CompressionLevel Optimal
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: |
+            dist/*.exe
+            dist/HiddenAssistant-portable-windows.zip
+
+  build-android:
+    name: Build Android (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm install --no-audit --no-fund
+
+      - name: Add Android platform
+        working-directory: mobile
+        run: npx cap add android
+
+      - name: Configure Android icon and permissions
+        working-directory: mobile
+        run: |
+          python3 - << 'EOF'
+          import os, shutil
+          icon_src = 'www/icon.png'
+          res_root = 'android/app/src/main/res'
+          for d in os.listdir(res_root):
+              if d.startswith('mipmap-'):
+                  target_dir = os.path.join(res_root, d)
+                  for name in ('ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png'):
+                      p = os.path.join(target_dir, name)
+                      if os.path.exists(p):
+                          shutil.copy2(icon_src, p)
+          manifest = 'android/app/src/main/AndroidManifest.xml'
+          with open(manifest, encoding='utf-8') as f:
+              xml = f.read()
+          if 'android.permission.INTERNET' not in xml:
+              xml = xml.replace('<application', '<uses-permission android:name="android.permission.INTERNET" />\n    <application', 1)
+              with open(manifest, 'w', encoding='utf-8') as f:
+                  f.write(xml)
+          EOF
+
+      - name: Sync Capacitor Android
+        working-directory: mobile
+        run: npx cap sync android
+
+      - name: Build Debug APK
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist-android
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk dist-android/HiddenAssistant-android.apk
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist-android/HiddenAssistant-android.apk
+
+  release:
+    name: Create GitHub Release
+    needs: [build-windows, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-dist
+          path: release-assets
+
+      - name: Download Android artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: release-assets
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

@@ -1,0 +1,107 @@
+/* 球窗口：窗口边长可调（56/72/88/104），球体四周固定留 5px 柔光空间，
+   所以用 calc 让视觉尺寸跟随窗口，换尺寸时不用改这里一行代码 */
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
+}
+
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ball {
+  position: relative;
+  width: calc(100% - 10px);
+  height: calc(100% - 10px);
+  border-radius: 50%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 兜底底色：头像图是本地的，加载几乎瞬时；
+     万一读取失败也不会变成一个透明洞，仍是个蓝球 */
+  background:
+    radial-gradient(circle at 32% 26%, #8FA6FF 0%, #5B78FF 38%, #3B4FD8 72%, #2A36A8 100%);
+  box-shadow:
+    0 4px 14px rgba(43, 58, 168, 0.45),
+    0 1px 3px rgba(0, 0, 0, 0.22),
+    0 0 0 1.5px rgba(255, 255, 255, 0.72);
+  transition: transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 160ms ease;
+  will-change: transform;
+}
+
+/* 头像本体：图已在生成阶段裁成圆形，这里只负责铺满 */
+.face {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+  position: relative;
+  z-index: 1;
+}
+
+/* 外层呼吸光晕：暗示「可交互」，静止时缓慢脉动 */
+.halo {
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(91, 120, 255, 0.32) 40%, rgba(91, 120, 255, 0) 72%);
+  opacity: 0.55;
+  animation: breathe 3.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes breathe {
+  0%, 100% { opacity: 0.35; transform: scale(0.97); }
+  50%      { opacity: 0.7;  transform: scale(1.06); }
+}
+
+/* 悬停：轻微放大，节奏更快 */
+body:hover .ball {
+  transform: scale(1.06);
+}
+
+body:hover .halo {
+  animation-duration: 1.6s;
+  opacity: 0.8;
+}
+
+/* 按下：回缩，给物理反馈 */
+body.dragging .ball,
+body.pressing .ball {
+  transform: scale(0.94);
+  transition-duration: 60ms;
+}
+
+/* 拖动中关掉光晕动画，减少整窗重绘 */
+body.dragging .halo {
+  animation: none;
+  opacity: 0.85;
+}
+
+/* 面板打开时，球体外圈换成亮蓝色实环，表示「已展开」 */
+body.panel-open .ball {
+  box-shadow:
+    0 4px 14px rgba(43, 58, 168, 0.5),
+    0 0 0 2.5px rgba(124, 148, 255, 0.95),
+    0 0 12px rgba(124, 148, 255, 0.5);
+}

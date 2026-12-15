@@ -1,0 +1,174 @@
+/* 屏幕边缘的 deepseek 文字小标：紧贴屏幕边缘，只在内侧收圆角
+ *
+ * 四种风格由 body 上的 style-* 类切换（值见 state.js TAB_STYLES）：
+ *   style-solid       深色实底 + 淡蓝字，悬停变品牌蓝（默认）
+ *   style-plain       完全透明，只有字母；字母带白描边，深浅壁纸都能读
+ *   style-glass-light 浅色毛玻璃
+ *   style-glass-dark  深色毛玻璃
+ *
+ * 毛玻璃说明：Windows 上 backdrop-filter 只能模糊「窗口内部」的内容，
+ * 看不到桌面，所以这里用「半透明渐变 + 内侧高光 + 柔和外阴影」模拟亚克力质感。
+ */
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tab {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(23, 23, 30, 0.94);
+  color: #a9b4e8;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+/* 内侧收圆角，外侧（屏幕边）保持直角，看起来像从边缘长出来 */
+body.edge-left .tab {
+  border-radius: 0 12px 12px 0;
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.08);
+}
+
+body.edge-right .tab {
+  border-radius: 12px 0 0 12px;
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.08);
+}
+
+body.edge-top .tab {
+  border-radius: 0 0 12px 12px;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+}
+
+body.edge-bottom .tab {
+  border-radius: 12px 12px 0 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* 悬停变色：从暗蓝灰切到品牌蓝，并带一圈光 */
+.tab:hover {
+  background: #4d6bfe;
+  color: #ffffff;
+  box-shadow: 0 0 16px rgba(77, 107, 254, 0.7);
+}
+
+.tab:active {
+  background: #3b54dd;
+}
+
+.word {
+  /* flex 子项默认 flex-shrink:1，容器只有 24px 宽时会把 78px 的 SVG 压扁，
+     文字随之缩成一小团。必须显式禁掉收缩。 */
+  flex: 0 0 auto;
+  width: 78px;
+  height: 20px;
+  fill: currentColor;
+  pointer-events: none;
+}
+
+.label {
+  font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+}
+
+/* 竖排：整段文字旋转，容器尺寸不变（窗口本身就是竖条） */
+.tab .word {
+  transform-origin: center;
+}
+
+/* ---------------- 风格：纯净字母（无底色） ---------------- */
+
+body.style-plain .tab {
+  background: transparent;
+  /* 字母用白色描边 + 深色填充，浅色与深色壁纸上都读得清
+     （相当于地图标注的做法，比单纯换文字色稳妥） */
+  color: #1f2329;
+  box-shadow: none;
+}
+
+body.style-plain .label {
+  paint-order: stroke fill;
+  stroke: rgba(255, 255, 255, 0.92);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+body.style-plain .tab:hover {
+  background: rgba(77, 107, 254, 0.95);
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(77, 107, 254, 0.55);
+}
+
+body.style-plain .tab:hover .label {
+  stroke: transparent;
+}
+
+/* ---------------- 风格：浅色毛玻璃 ---------------- */
+
+body.style-glass-light .tab {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.86) 0%,
+    rgba(248, 249, 252, 0.66) 100%
+  );
+  color: #2b2f36;
+  backdrop-filter: blur(14px) saturate(1.5);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.05),
+    0 1px 8px rgba(20, 26, 44, 0.16);
+}
+
+body.style-glass-light .tab:hover {
+  background: linear-gradient(180deg, #5b78ff 0%, #4d6bfe 100%);
+  color: #ffffff;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.34),
+    0 0 16px rgba(77, 107, 254, 0.6);
+}
+
+/* ---------------- 风格：深色毛玻璃 ---------------- */
+
+body.style-glass-dark .tab {
+  background: linear-gradient(
+    180deg,
+    rgba(44, 47, 60, 0.8) 0%,
+    rgba(20, 22, 30, 0.66) 100%
+  );
+  color: #e6e8f0;
+  backdrop-filter: blur(14px) saturate(1.2);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.15),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 1px 8px rgba(0, 0, 0, 0.38);
+}
+
+body.style-glass-dark .tab:hover {
+  background: linear-gradient(180deg, #5b78ff 0%, #4d6bfe 100%);
+  color: #ffffff;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.3),
+    0 0 16px rgba(77, 107, 254, 0.6);
+}

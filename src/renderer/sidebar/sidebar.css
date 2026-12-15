@@ -1,0 +1,120 @@
+/* 面板左侧的悬浮入口 —— 透明窗，只有一个竖向胶囊 */
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+body {
+  display: grid;
+  place-items: center;
+  font-family: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+}
+
+.dock {
+  position: relative;
+  width: 54px;
+  height: 108px;
+  border: 1px solid rgba(20, 26, 38, .1);
+  border-radius: 18px;
+  background: linear-gradient(180deg, #ffffff 0%, #f7f9fc 100%);
+  color: #43506a;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  overflow: hidden;
+  box-shadow:
+    0 1px 2px rgba(20, 26, 38, .06),
+    0 10px 26px -14px rgba(20, 26, 38, .45);
+  transition: transform .18s cubic-bezier(.2, .8, .3, 1), box-shadow .18s ease, color .18s ease, border-color .18s ease;
+  -webkit-app-region: no-drag;
+}
+
+.dock-sheen {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(90% 60% at 30% 0%, rgba(47, 111, 237, .16), transparent 70%);
+  opacity: 0;
+  transition: opacity .2s ease;
+}
+
+.dock-icon svg {
+  width: 22px;
+  height: 22px;
+  display: block;
+  transition: transform .2s cubic-bezier(.2, .8, .3, 1);
+}
+
+.dock-label {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  font-size: 11px;
+  letter-spacing: .18em;
+  font-weight: 600;
+  color: #6b7688;
+  transition: color .18s ease;
+}
+
+.dock:hover {
+  transform: translateX(-2px);
+  color: #2f6fed;
+  border-color: rgba(47, 111, 237, .38);
+  box-shadow:
+    0 2px 4px rgba(47, 111, 237, .12),
+    0 14px 32px -14px rgba(47, 111, 237, .55);
+}
+.dock:hover .dock-sheen { opacity: 1; }
+.dock:hover .dock-icon svg { transform: scale(1.06); }
+.dock:hover .dock-label { color: #2f6fed; }
+
+.dock:active { transform: translateX(-1px) scale(.97); }
+
+.dock.is-open {
+  color: #2f6fed;
+  border-color: rgba(47, 111, 237, .45);
+  background: linear-gradient(180deg, #ffffff 0%, #eef4ff 100%);
+}
+.dock.is-open .dock-label { color: #2f6fed; }
+.dock.is-open .dock-icon svg { transform: rotate(90deg); }
+
+.dock-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #e5484d;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .25);
+  z-index: 2;
+}
+.dock-badge[hidden] { display: none; }
+
+/* 深色窗口（面板是深色主题时由主进程加 class，暂不使用也不出错） */
+body[data-theme="dark"] .dock {
+  background: linear-gradient(180deg, #232830 0%, #1b1f25 100%);
+  border-color: rgba(255, 255, 255, .12);
+  color: #aab6c8;
+}
+body[data-theme="dark"] .dock-label { color: #8e9aac; }
+body[data-theme="dark"] .dock.is-open {
+  background: linear-gradient(180deg, #252c38 0%, #1d2636 100%);
+  border-color: rgba(107, 155, 255, .48);
+  color: #82abff;
+}
+body[data-theme="dark"] .dock.is-open .dock-label { color: #82abff; }

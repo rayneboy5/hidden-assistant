@@ -1,0 +1,3028 @@
+'use strict';
+
+/**
+ * Saint 的工作台 —— 渲染层逻辑
+ *
+ * 只依赖两个东西：localStorage（本地数据）和 window.saintWorkbench（主进程桥）。
+ * 桥不在时（比如直接用浏览器打开 index.html 调试）自动降级，不报错。
+ *
+ * 三块功能：
+ *   质量数据 —— 导入 MES 缺陷记录，出趋势与排行
+ *   项目详情 —— 版本、规模、改动记录、维护操作
+ *   知识库   —— 扫工作区 Markdown，做标题与正文检索
+ */
+
+const bridge = window.saintWorkbench || null;
+
+const STORE_KEY = 'saint.workbench.v1';
+/** 由主进程回填；直接双击 index.html 调试时保持空 */
+let appVersion = '';
+
+/* ---------------- 静态数据 ---------------- */
+
+const PROJECTS = [
+  {
+    id: 'deepseek-floatball',
+    name: '隐藏式个人助手',
+    version: 'v1.8.1',
+    desc: '集 DeepSeek / 豆包 / 千问 多家 AI 网页版、边角唤出、选区取词、屏幕翻转与个人工作台于一体的隐藏式桌面助手。',
+    tags: ['Electron', '桌面壳', '悬浮面板', '本机项目'],
+    icon: 'chat',
+    featured: true,
+    actions: [
+      { id: 'open-chat', label: '打开对话', kind: 'primary' },
+      { id: 'open-folder', label: '项目说明', kind: 'ghost' },
+    ],
+  },
+];
+
+const DEFAULT_LINKS = [
+  { id: 'l-ds', name: 'DeepSeek', url: 'https://chat.deepseek.com', color: '#2f6fed' },
+  { id: 'l-db', name: '豆包', url: 'https://www.doubao.com', color: '#0f9d76' },
+  { id: 'l-qw', name: '千问', url: 'https://tongyi.aliyun.com', color: '#6b4fbb' },
+  { id: 'l-gh', name: 'GitHub', url: 'https://github.com', color: '#24292f' },
+];
+
+const ICONS = {
+  chat: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.2A2.4 2.4 0 0 1 6.4 4.8h11.2A2.4 2.4 0 0 1 20 7.2v6.4a2.4 2.4 0 0 1-2.4 2.4H9.6L5.2 19.6v-3.6h-.8A1.4 1.4 0 0 1 4 14.6V7.2Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8.4 9.6h7.2M8.4 12.4h4.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  check: '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1.6 5.2 4 7.5 8.4 2.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  close: '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.2 2.2l5.6 5.6M7.8 2.2 2.2 7.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+};
+
+/* ---------------- 状态 ---------------- */
+
+function defaultState() {
+  return {
+    todos: [],
+    note: '',
+    links: DEFAULT_LINKS.map((item) => ({ ...item })),
+    theme: 'light',
+    updatedAt: '',
+  };
+}
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return defaultState();
+    const parsed = JSON.parse(raw);
+    const base = defaultState();
+    return {
+      todos: Array.isArray(parsed.todos) ? parsed.todos : base.todos,
+      note: typeof parsed.note === 'string' ? parsed.note : base.note,
+      links: Array.isArray(parsed.links) ? parsed.links : base.links,
+      theme: parsed.theme === 'dark' ? 'dark' : 'light',
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+    };
+  } catch (_) {
+    return defaultState();
+  }
+}
+
+let state = loadState();
+let saveTimer = null;
+
+function applyIncomingWorkbenchState(nextState) {
+  if (!nextState || typeof nextState !== 'object') return;
+  const base = defaultState();
+  state = {
+    todos: Array.isArray(nextState.todos) ? nextState.todos : base.todos,
+    note: typeof nextState.note === 'string' ? nextState.note : base.note,
+    links: Array.isArray(nextState.links) ? nextState.links : base.links,
+    theme: nextState.theme === 'dark' ? 'dark' : 'light',
+    updatedAt: typeof nextState.updatedAt === 'string' ? nextState.updatedAt : new Date().toISOString(),
+  };
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(state));
+  } catch (_) {}
+  if (el.note) el.note.value = state.note;
+  applyTheme(state.theme);
+  renderAll();
+}
+
+function save(immediate = false) {
+  state.updatedAt = new Date().toISOString();
+  const write = () => {
+    saveTimer = null;
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(state));
+    } catch (_) {
+      /* 存储满了也不该让界面崩 */
+    }
+    if (bridge && bridge.stateSave) {
+      bridge.stateSave(state).catch(() => {});
+    }
+  };
+  if (immediate) {
+    if (saveTimer) clearTimeout(saveTimer);
+    write();
+    return;
+  }
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(write, 320);
+}
+
+const uid = () => `i${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+/* ---------------- DOM ---------------- */
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+const el = {
+  crumb: $('#crumb'),
+  scroll: $('#scroll'),
+  heroDate: $('#hero-date'),
+  heroGreet: $('#hero-greet'),
+  clockTime: $('#clock-time'),
+  clockDate: $('#clock-date'),
+  statProjects: $('#stat-projects'),
+  statTodos: $('#stat-todos'),
+  statLinks: $('#stat-links'),
+  statDot: $('#stat-dot'),
+  statStatus: $('#stat-status'),
+  featured: $('#featured-project'),
+  todoForm: $('#todo-form'),
+  todoInput: $('#todo-input'),
+  todoList: $('#todo-list'),
+  todoLeft: $('#todo-left'),
+  note: $('#note'),
+  noteState: $('#note-state'),
+  linkGrid: $('#link-grid'),
+  linkGridPage: $('#link-grid-page'),
+  linkForm: $('#link-form'),
+  linkName: $('#link-name'),
+  linkUrl: $('#link-url'),
+  projectList: $('#project-list'),
+  railVersion: $('#rail-version'),
+  aboutVersion: $('#about-version'),
+  toast: $('#toast'),
+
+  /* 质量数据 */
+  mesDrop: $('#mes-drop'),
+  btnMesPick: $('#btn-mes-pick'),
+  mesMeta: $('#mes-meta'),
+  mesReport: $('#mes-report'),
+  mesEmpty: $('#mes-empty'),
+  mesKpis: $('#mes-kpis'),
+  mesTrend: $('#mes-trend'),
+  trendTitle: $('#trend-title'),
+  trendHint: $('#trend-hint'),
+  mesDefects: $('#mes-defects'),
+  mesProducts: $('#mes-products'),
+  mesTable: $('#mes-table'),
+  mesSampleHint: $('#mes-sample-hint'),
+
+  /* 项目详情 */
+  detailName: $('#detail-name'),
+  detailSub: $('#detail-sub'),
+  detailKpis: $('#detail-kpis'),
+  detailModules: $('#detail-modules'),
+  detailExt: $('#detail-ext'),
+  detailScripts: $('#detail-scripts'),
+  detailRecent: $('#detail-recent'),
+  detailChangelog: $('#detail-changelog'),
+  detailLogHint: $('#detail-log-hint'),
+  detailOps: $('#detail-ops'),
+  detailConsole: $('#detail-console'),
+
+  /* 知识库 */
+  kbRootLine: $('#kb-root-line'),
+  kbInput: $('#kb-input'),
+  kbMeta: $('#kb-meta'),
+  kbList: $('#kb-list'),
+
+  /* 提醒 */
+  railReminderBadge: $('#rail-reminder-badge'),
+  statReminders: $('#stat-reminders'),
+
+  /* 任务看板（个人工作待办三列看板） */
+  railKanbanBadge: $('#rail-kanban-badge'),
+  kbKpis: $('#kanban-kpis'),
+  kbQuickAdd: $('#kanban-quick-add'),
+  ktTitle: $('#kt-title'),
+  ktLinkToggle: $('#kt-link-toggle'),
+  ktProject: $('#kt-project'),
+  ktStatus: $('#kt-status'),
+  ktPriority: $('#kt-priority'),
+  ktDesc: $('#kt-desc'),
+  kbFilterBar: $('#kanban-filter-bar'),
+  kbBoardCols: $('#kanban-board-cols'),
+  kbdCntTodo: $('#kbd-cnt-todo'),
+  kbdCntDoing: $('#kbd-cnt-doing'),
+  kbdCntDone: $('#kbd-cnt-done'),
+  kbdColTodo: $('#kbd-col-todo'),
+  kbdColDoing: $('#kbd-col-doing'),
+  kbdColDone: $('#kbd-col-done'),
+
+  /* 项目管理中心 */
+  projNewForm: $('#proj-new-form'),
+  projNewCode: $('#proj-new-code'),
+  projNewName: $('#proj-new-name'),
+  projNewStatus: $('#proj-new-status'),
+  projNewStage: $('#proj-new-stage'),
+  projNewNext: $('#proj-new-next'),
+  projNewBlocker: $('#proj-new-blocker'),
+  projKpis: $('#proj-kpis'),
+  projArchivedCount: $('#proj-archived-count'),
+  projArchivedBody: $('#proj-archived-body'),
+
+  /* 项目详情与汇报资料 */
+  kpCode: $('#kp-code'),
+  kpName: $('#kp-name'),
+  kpStatus: $('#kp-status'),
+  kpProgMode: $('#kp-prog-mode'),
+  kpProgress: $('#kp-progress'),
+  kpProgressVal: $('#kp-progress-val'),
+  kpProgHint: $('#kp-prog-hint'),
+  kpKpis: $('#kp-kpis'),
+  kpMetaForm: $('#kp-meta-form'),
+  kpStage: $('#kp-stage'),
+  kpNext: $('#kp-next'),
+  kpBlocker: $('#kp-blocker'),
+  kpAddTaskForm: $('#kp-add-task-form'),
+  kpTaskTitle: $('#kp-task-title'),
+  kpTaskStatus: $('#kp-task-status'),
+  kpTasksList: $('#kp-tasks-list'),
+  kpLinkedWrap: $('#kp-linked-wrap'),
+  kpLinkedList: $('#kp-linked-list'),
+  kpReportForm: $('#kp-report-form'),
+  kpRepTitle: $('#kp-rep-title'),
+  kpRepPath: $('#kp-rep-path'),
+  kpRepNote: $('#kp-rep-note'),
+  kpReportsList: $('#kp-reports-list'),
+  remStatus: $('#rem-status'),
+  remKpis: $('#rem-kpis'),
+  remTabs: $('#rem-tabs'),
+  remCount: $('#rem-count'),
+  remList: $('#rem-list'),
+  remRules: $('#rem-rules'),
+  remIntake: $('#rem-intake'),
+  ruleForm: $('#rule-form'),
+  ruleName: $('#rule-name'),
+  ruleType: $('#rule-type'),
+  ruleDays: $('#rule-days'),
+  ruleKeyword: $('#rule-keyword'),
+
+  /* 偏好设置 */
+  prefsCard: $('#prefs-card'),
+  prefMinimal: $('#pref-minimal'),
+  prefCornerReveal: $('#pref-corner-reveal'),
+  prefCorner: $('#pref-corner'),
+  prefPrimarySite: $('#pref-primary-site'),
+  prefSelection: $('#pref-selection'),
+  prefPanelOnTop: $('#pref-panel-ontop'),
+  prefAutoLaunch: $('#pref-autolaunch'),
+
+  /* 账号与云同步 */
+  railCloudDot: $('#rail-cloud-dot'),
+  btnCloudPill: $('#btn-cloud-pill'),
+  cloudPillText: $('#cloud-pill-text'),
+  btnCloudQuickSync: $('#btn-cloud-quick-sync'),
+  btnCloudModeToggle: $('#btn-cloud-mode-toggle'),
+  btnCloudPull: $('#btn-cloud-pull'),
+  btnCloudPush: $('#btn-cloud-push'),
+  btnCloudSyncNow: $('#btn-cloud-sync-now'),
+  cloudModeBadge: $('#cloud-mode-badge'),
+  cloudOverviewText: $('#cloud-overview-text'),
+  cloudAuthBadge: $('#cloud-auth-badge'),
+  cloudSbForm: $('#cloud-sb-form'),
+  sbUrl: $('#sb-url'),
+  sbKey: $('#sb-key'),
+  btnSbTest: $('#btn-sb-test'),
+  btnSbCopySql: $('#btn-sb-copy-sql'),
+  cloudAuthLoggedOut: $('#cloud-auth-logged-out'),
+  cloudAuthLoggedIn: $('#cloud-auth-logged-in'),
+  cloudAuthTabs: $('#cloud-auth-tabs'),
+  cloudAuthForm: $('#cloud-auth-form'),
+  authNameWrap: $('#auth-name-wrap'),
+  authName: $('#auth-name'),
+  authEmail: $('#auth-email'),
+  authPassword: $('#auth-password'),
+  btnAuthSubmit: $('#btn-auth-submit'),
+  authUserName: $('#auth-user-name'),
+  authUserEmail: $('#auth-user-email'),
+  btnAuthSignout: $('#btn-auth-signout'),
+  davEnabled: $('#dav-enabled'),
+  davProviderGrid: $('#dav-provider-grid'),
+  davGuide: $('#dav-guide'),
+  cloudDavForm: $('#cloud-dav-form'),
+  davUrl: $('#dav-url'),
+  davUser: $('#dav-user'),
+  davPass: $('#dav-pass'),
+  davDir: $('#dav-dir'),
+  btnDavTest: $('#btn-dav-test'),
+  cloudPrefsForm: $('#cloud-prefs-form'),
+  syncScopeKanban: $('#sync-scope-kanban'),
+  syncScopeState: $('#sync-scope-state'),
+  syncScopeKb: $('#sync-scope-kb'),
+  syncE2eeEnabled: $('#sync-e2ee-enabled'),
+  syncE2eePass: $('#sync-e2ee-pass'),
+  syncAutoStartup: $('#sync-auto-startup'),
+  syncAutoChange: $('#sync-auto-change'),
+  syncInterval: $('#sync-interval'),
+  btnCloudConflicts: $('#btn-cloud-conflicts'),
+  cloudLastSummary: $('#cloud-last-summary'),
+  cloudLogList: $('#cloud-log-list'),
+};
+
+/* ---------------- 工具 ---------------- */
+
+let toastTimer = null;
+function toast(message) {
+  el.toast.textContent = message;
+  el.toast.classList.add('is-on');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.toast.classList.remove('is-on'), 1800);
+}
+
+function escapeHtml(text) {
+  return String(text === null || text === undefined ? '' : text).replace(/[&<>"']/g, (ch) => {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+  });
+}
+
+function safeColor(value) {
+  return /^#[0-9a-f]{3,8}$/i.test(String(value || '')) ? value : '#2f6fed';
+}
+
+function initialOf(name) {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return '?';
+  const first = trimmed[0];
+  return /[a-z0-9]/i.test(first) ? first.toUpperCase() : first;
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).host.replace(/^www\./, '');
+  } catch (_) {
+    return url;
+  }
+}
+
+const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+function greeting(hour) {
+  if (hour < 5) return '夜深了';
+  if (hour < 11) return '早上好';
+  if (hour < 13) return '中午好';
+  if (hour < 18) return '下午好';
+  return '晚上好';
+}
+
+function pad(n) {
+  return String(n).padStart(2, '0');
+}
+
+function fmtNum(n) {
+  const value = Number(n);
+  if (!Number.isFinite(value)) return '0';
+  return value.toLocaleString('zh-CN');
+}
+
+function fmtDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function agoText(iso) {
+  if (!iso) return '—';
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return '—';
+  const min = Math.floor((Date.now() - t) / 60000);
+  if (min < 1) return '刚刚';
+  if (min < 60) return `${min} 分钟前`;
+  const hour = Math.floor(min / 60);
+  if (hour < 24) return `${hour} 小时前`;
+  const day = Math.floor(hour / 24);
+  if (day < 30) return `${day} 天前`;
+  return `${Math.floor(day / 30)} 个月前`;
+}
+
+function needBridge(what) {
+  if (bridge) return true;
+  toast(`${what}需要从桌面版打开`);
+  return false;
+}
+
+/* ---------------- 渲染：项目 ---------------- */
+
+function projectCard(project) {
+  return `
+    <div class="proj-top">
+      <div class="proj-icon">${ICONS[project.icon] || ICONS.chat}</div>
+      <div>
+        <div class="proj-name">${project.name}</div>
+        <div class="proj-meta">${project.version} · 本机运行</div>
+      </div>
+    </div>
+    <p class="proj-desc">${project.desc}</p>
+    <div class="tags">${project.tags.map((tag) => `<span class="tag">${tag}</span>`).join('')}</div>
+    <div class="proj-actions">
+      ${project.actions
+        .map(
+          (action) =>
+            `<button class="${action.kind === 'primary' ? 'primary-btn' : 'ghost-btn'}" data-action="${action.id}">${action.label}</button>`
+        )
+        .join('')}
+    </div>
+  `;
+}
+
+function renderFeatured() {
+  const project = PROJECTS.find((item) => item.featured) || PROJECTS[0];
+  if (!project) {
+    el.featured.innerHTML = '<p class="empty">还没有项目</p>';
+    return;
+  }
+  el.featured.innerHTML = projectCard(project);
+  el.featured.querySelectorAll('[data-action]').forEach((btn) => {
+    btn.addEventListener('click', () => runProjectAction(btn.dataset.action));
+  });
+}
+
+function renderProjects() {
+  const kbProjects = kanbanData && Array.isArray(kanbanData.projects) ? kanbanData.projects : [];
+  const archived = kanbanData && Array.isArray(kanbanData.archived) ? kanbanData.archived : [];
+  const doingCount = kbProjects.filter((p) => p.status === '进行中').length;
+  const talkCount = kbProjects.filter((p) => p.status === '洽谈').length;
+  const totalReports = kbProjects.reduce((sum, p) => sum + ((p.reports || []).length), 0);
+
+  if (el.projKpis) {
+    el.projKpis.innerHTML = [
+      kpiNode('在管项目', String(kbProjects.length), '项目总盘'),
+      kpiNode('进行中', String(doingCount), '主力推进'),
+      kpiNode('洽谈 / 待定', String(talkCount), '等外部对齐'),
+      kpiNode('附带汇报资料', String(totalReports), '可一键打开'),
+    ].join('');
+  }
+
+  const kbHtml = kbProjects.length
+    ? kbProjects
+        .map((p) => {
+          const st = projectSubtaskStats(p);
+          const linkedCount = projectLinkedTasks(p.id).length;
+          const prog = computeProjectProgress(p);
+          const modeLabel =
+            p.progressMode === 'subtasks' && st.total > 0
+              ? `子任务进度 ${st.done}/${st.total}`
+              : '手动进度';
+          const linkedLabel = linkedCount > 0 ? ` · 看板联动 ${linkedCount}` : '';
+          const reports = Array.isArray(p.reports) ? p.reports : [];
+          const repChips = reports.length
+            ? `<div class="proj-rep-chips">
+                <span class="proj-rep-label">汇报资料 (${reports.length})：</span>
+                ${reports
+                  .map(
+                    (r) =>
+                      `<button class="proj-rep-chip" type="button" data-rep-open-direct="${escapeHtml(r.path)}" title="${escapeHtml(r.path)}"><i>${escapeHtml(r.type || 'file')}</i><span>${escapeHtml(r.title)}</span></button>`
+                  )
+                  .join('')}
+              </div>`
+            : `<div class="proj-rep-chips"><span class="proj-rep-label">汇报资料：暂无（点「管理项目与资料」可附加）</span></div>`;
+
+          return `<article class="card proj-kb-card">
+            <div class="kb-pcard-head">
+              <div class="kb-pcard-title">
+                <span class="kb-code-badge">${escapeHtml(p.code)}</span>
+                <span>${escapeHtml(p.name)}</span>
+              </div>
+              <span class="kb-status-pill ${kbStatusClass(p.status)}">${escapeHtml(p.status)}</span>
+            </div>
+            <div class="kb-prog-row">
+              <div class="kb-prog-track"><div class="kb-prog-fill" style="width:${prog}%"></div></div>
+              <span class="kb-prog-val">${prog}%</span>
+            </div>
+            <div class="kb-kv"><b>阶段：</b>${escapeHtml(p.stage || '—')}</div>
+            <div class="kb-kv"><b>下一步：</b>${escapeHtml(p.nextStep || '—')}</div>
+            ${p.blocker ? `<div class="kb-kv kb-kv--warn"><b>卡点：</b>${escapeHtml(p.blocker)}</div>` : ''}
+            ${repChips}
+            <div class="kb-pcard-foot">
+              <span class="kb-counts">${modeLabel} · 子任务 ${st.total} 项（已完成 ${st.done}）${linkedLabel}</span>
+              <div class="rem-actions">
+                <button class="primary-btn" type="button" data-proj-detail="${escapeHtml(p.id)}">管理项目与资料</button>
+              </div>
+            </div>
+          </article>`;
+        })
+        .join('')
+    : '<div class="card empty-card"><p class="empty">还没有项目，点右上角「新建项目」创建第一个。</p></div>';
+
+  const builtinHtml = PROJECTS.map(
+    (project) => `
+      <div class="project-row" data-project="${project.id}" role="button" tabindex="0">
+        <div class="proj-icon">${ICONS[project.icon] || ICONS.chat}</div>
+        <div class="project-row-main">
+          <div class="proj-name">${project.name} <span class="proj-meta">${project.version}</span></div>
+          <p class="proj-desc">${project.desc}</p>
+        </div>
+        <span class="row-arrow">详情 ›</span>
+      </div>`
+  ).join('');
+
+  el.projectList.innerHTML = `${kbHtml}<div class="proj-divider">本机工作台项目</div>${builtinHtml}`;
+
+  if (el.projArchivedCount && el.projArchivedBody) {
+    el.projArchivedCount.textContent = `${archived.length} 项`;
+    el.projArchivedBody.innerHTML = archived.length
+      ? archived
+          .map(
+            (item) => `<tr>
+              <td class="td-mono">${escapeHtml(item.code)}</td>
+              <td>${escapeHtml(item.name)}</td>
+              <td>${escapeHtml(item.disposition)}</td>
+              <td>${escapeHtml(item.note)}</td>
+            </tr>`
+          )
+          .join('')
+      : '<tr><td colspan="4" class="empty">暂无归档记录</td></tr>';
+  }
+
+  el.projectList.querySelectorAll('[data-project]').forEach((row) => {
+    row.addEventListener('click', () => openProjectDetail());
+    row.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        openProjectDetail();
+      }
+    });
+  });
+}
+
+function runProjectAction(action) {
+  if (action === 'open-chat') {
+    if (bridge && bridge.openChat) {
+      bridge.openChat();
+      toast('已唤出对话面板');
+    } else {
+      toast('桌面上打开才能唤出面板');
+    }
+    return;
+  }
+  if (action === 'open-folder') {
+    if (bridge && bridge.openProject) {
+      bridge.openProject();
+      toast('已在资源管理器里打开');
+    } else {
+      toast('桌面上打开才能定位项目目录');
+    }
+  }
+}
+
+/* ---------------- 渲染：待办 ---------------- */
+
+function renderTodos() {
+  const list = state.todos;
+  const left = list.filter((item) => !item.done).length;
+  el.todoLeft.textContent = list.length ? `${left} 项未完成` : '还没有待办';
+  el.statTodos.textContent = String(left);
+
+  if (!list.length) {
+    el.todoList.innerHTML = '<li class="empty">列表是空的。加一件今天该做的事。</li>';
+    return;
+  }
+
+  el.todoList.innerHTML = list
+    .map(
+      (item) => `
+      <li class="todo-item ${item.done ? 'is-done' : ''}" data-id="${item.id}">
+        <button class="todo-check" data-toggle title="${item.done ? '标记未完成' : '标记完成'}">${ICONS.check}</button>
+        <span class="todo-text">${escapeHtml(item.text)}</span>
+        <button class="todo-del" data-del title="删除">${ICONS.close}</button>
+      </li>`
+    )
+    .join('');
+
+  el.todoList.querySelectorAll('[data-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.closest('.todo-item').dataset.id;
+      const todo = state.todos.find((item) => item.id === id);
+      if (!todo) return;
+      todo.done = !todo.done;
+      save();
+      renderTodos();
+    });
+  });
+
+  el.todoList.querySelectorAll('[data-del]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.closest('.todo-item').dataset.id;
+      state.todos = state.todos.filter((item) => item.id !== id);
+      save();
+      renderTodos();
+    });
+  });
+}
+
+/* ---------------- 渲染：快捷方式 ---------------- */
+
+function linkNode(link) {
+  const node = document.createElement('div');
+  node.className = 'link-item';
+  node.setAttribute('role', 'button');
+  node.tabIndex = 0;
+  node.title = link.url;
+  node.innerHTML = `
+    <span class="link-dot" style="background:${safeColor(link.color)}">${escapeHtml(initialOf(link.name))}</span>
+    <span class="link-name">${escapeHtml(link.name)}</span>
+    <button class="link-del" data-del title="移除">${ICONS.close}</button>
+  `;
+
+  const open = () => {
+    if (bridge && bridge.openExternal) {
+      bridge.openExternal(link.url);
+    } else {
+      window.open(link.url, '_blank');
+    }
+  };
+
+  node.addEventListener('click', (event) => {
+    if (event.target.closest('[data-del]')) return;
+    open();
+  });
+  node.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      open();
+    }
+  });
+  node.querySelector('[data-del]').addEventListener('click', (event) => {
+    event.stopPropagation();
+    state.links = state.links.filter((item) => item.id !== link.id);
+    save();
+    renderLinks();
+    toast(`已移除 ${link.name}`);
+  });
+
+  return node;
+}
+
+function renderLinks() {
+  const fill = (host) => {
+    host.innerHTML = '';
+    if (!state.links.length) {
+      host.innerHTML = '<p class="empty">还没有快捷方式</p>';
+      return;
+    }
+    state.links.forEach((link) => host.appendChild(linkNode(link)));
+  };
+  fill(el.linkGrid);
+  fill(el.linkGridPage);
+  el.statLinks.textContent = String(state.links.length);
+}
+
+/* ---------------- 渲染：概览 ---------------- */
+
+function renderStats() {
+  const kanbanCount =
+    kanbanData && Array.isArray(kanbanData.projects) ? kanbanData.projects.length : 0;
+  el.statProjects.textContent = String(kanbanCount || PROJECTS.length);
+  el.statTodos.textContent = String(state.todos.filter((item) => !item.done).length);
+  el.statLinks.textContent = String(state.links.length);
+}
+
+function renderClock() {
+  const now = new Date();
+  const h = now.getHours();
+  el.clockTime.textContent = `${pad(h)}:${pad(now.getMinutes())}`;
+  el.clockDate.textContent = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 · ${WEEK[now.getDay()]}`;
+  el.heroDate.textContent = `${now.getFullYear()}.${pad(now.getMonth() + 1)}.${pad(now.getDate())} ${WEEK[now.getDay()]}`;
+  el.heroGreet.textContent = greeting(h);
+}
+
+function renderAll() {
+  renderClock();
+  renderStats();
+  renderTodos();
+  renderLinks();
+}
+
+/* ============================================================
+ * 质量数据
+ * ============================================================ */
+
+let mesLoaded = false;
+let mesCurrent = null;
+
+function kpiNode(label, value, hint) {
+  return `<div class="kpi">
+    <span class="kpi-num">${escapeHtml(value)}</span>
+    <span class="kpi-label">${escapeHtml(label)}</span>
+    ${hint ? `<span class="kpi-hint">${escapeHtml(hint)}</span>` : ''}
+  </div>`;
+}
+
+function renderTrend(byDate) {
+  const items = (byDate || []).filter((item) => item.date !== '未标注日期');
+  if (!items.length) {
+    el.mesTrend.innerHTML = '<p class="empty">表里没有可识别的日期列</p>';
+    el.trendHint.textContent = '';
+    return;
+  }
+
+  const max = Math.max(...items.map((item) => item.count), 1);
+  const step = Math.max(1, Math.ceil(items.length / 9));
+
+  el.trendHint.textContent = `${items.length} 天 · 峰值 ${max} 条`;
+  el.mesTrend.innerHTML = `<div class="chart-bars">${items
+    .map((item, index) => {
+      const height = Math.max(4, Math.round((item.count / max) * 100));
+      const label = index % step === 0 ? item.date.slice(5) : '';
+      return `<div class="bar-col" title="${item.date}：${item.count} 条 / ${item.qty} 件">
+        <span class="bar-val">${item.count}</span>
+        <div class="bar-track"><div class="bar-fill" style="height:${height}%"></div></div>
+        <span class="bar-x">${label}</span>
+      </div>`;
+    })
+    .join('')}</div>`;
+}
+
+function renderBars(host, rows, emptyText) {
+  if (!rows || !rows.length) {
+    host.innerHTML = `<p class="empty">${emptyText}</p>`;
+    return;
+  }
+  const max = Math.max(...rows.map((row) => row.count), 1);
+  host.innerHTML = rows
+    .map((row) => {
+      const width = Math.max(3, Math.round((row.count / max) * 100));
+      return `<div class="bar-row" title="${escapeHtml(row.name)}：${row.count} 条 / ${row.qty} 件">
+        <span class="bar-name">${escapeHtml(row.name)}</span>
+        <span class="bar-line"><i style="width:${width}%"></i></span>
+        <span class="bar-num">${row.count}</span>
+      </div>`;
+    })
+    .join('');
+}
+
+function renderMesTable(sample) {
+  if (!sample || !sample.length) {
+    el.mesTable.innerHTML = '';
+    return;
+  }
+  const showOrder = sample.some((row) => row.workOrder);
+  const showLine = sample.some((row) => row.line);
+
+  const head = ['日期', '缺陷', '产品', ...(showOrder ? ['工单'] : []), ...(showLine ? ['产线'] : []), '数量'];
+  el.mesTable.innerHTML = `
+    <thead><tr>${head.map((text) => `<th>${text}</th>`).join('')}</tr></thead>
+    <tbody>${sample
+      .slice(0, 80)
+      .map(
+        (row) => `<tr>
+          <td class="td-date">${escapeHtml(row.date || '—')}</td>
+          <td>${escapeHtml(row.defect)}</td>
+          <td>${escapeHtml(row.product)}</td>
+          ${showOrder ? `<td class="td-mono">${escapeHtml(row.workOrder || '—')}</td>` : ''}
+          ${showLine ? `<td>${escapeHtml(row.line || '—')}</td>` : ''}
+          <td class="td-num">${row.qty}</td>
+        </tr>`
+      )
+      .join('')}</tbody>`;
+}
+
+function renderMesReport(data) {
+  if (!data || !data.ok) return;
+  mesCurrent = data;
+
+  el.mesEmpty.hidden = true;
+  el.mesReport.hidden = false;
+  el.mesMeta.hidden = false;
+
+  const stats = data.stats;
+  const range = stats.range ? `${stats.range.from} ~ ${stats.range.to}` : '无日期列';
+
+  el.mesMeta.innerHTML = `
+    <div class="meta-line">
+      <strong>${escapeHtml(data.file.name)}</strong>
+      <span>${escapeHtml(data.file.sheet)} · ${fmtNum(data.file.dataRows)} 行</span>
+      <span>${escapeHtml(range)}</span>
+      <span>导入于 ${escapeHtml(agoText(data.importedAt))}</span>
+    </div>
+    <div class="meta-cols">识别列：${Object.entries(data.columns.mapping)
+      .map(([key, name]) => `<span class="col-chip">${escapeHtml(name)}<i>${key}</i></span>`)
+      .join('')}</div>`;
+
+  el.mesKpis.innerHTML = [
+    kpiNode('缺陷记录', fmtNum(stats.total), '行'),
+    kpiNode('不良数量', fmtNum(stats.qtyTotal), '件'),
+    kpiNode('覆盖天数', fmtNum(stats.dayCount), '天'),
+    kpiNode('缺陷种类', fmtNum(stats.defectKinds), `涉及 ${stats.productCount} 个产品`),
+  ].join('');
+
+  renderTrend(stats.byDate);
+  renderBars(el.mesDefects, stats.byDefect, '没有缺陷列');
+  renderBars(el.mesProducts, stats.byProduct, '没有产品列');
+  renderMesTable(data.sample);
+  el.mesSampleHint.textContent = `共 ${stats.total} 条，显示前 ${Math.min(80, data.sample.length)} 条`;
+
+  if (stats.undatedCount) {
+    el.trendHint.textContent += ` · ${stats.undatedCount} 条无日期`;
+  }
+}
+
+async function ensureMesLoaded(force) {
+  if (mesLoaded && !force) return;
+  mesLoaded = true;
+  if (!needBridge('读取数据')) return;
+  try {
+    const cached = await bridge.mesCache();
+    if (cached && cached.ok) renderMesReport(cached);
+  } catch (_) {
+    /* 首次没有缓存，静默 */
+  }
+}
+
+async function importMesPath(filePath) {
+  const result = await bridge.mesFile(filePath);
+  handleImportResult(result);
+}
+
+function handleImportResult(result) {
+  if (!result) return;
+  if (result.canceled) return;
+  if (!result.ok) {
+    toast(`导入失败：${result.error || '未知原因'}`);
+    return;
+  }
+  renderMesReport(result);
+  el.scroll.scrollTop = 0;
+  toast(`已导入 ${result.file.dataRows} 条记录`);
+}
+
+/* ============================================================
+ * 项目详情
+ * ============================================================ */
+
+let detailLoading = false;
+
+function renderDetail(data) {
+  if (!data || !data.ok) {
+    el.detailSub.textContent = (data && data.error) || '读不到项目信息';
+    return;
+  }
+
+  const app = data.app;
+  el.detailName.textContent = app.productName || app.name;
+  el.detailSub.textContent = `v${app.version} · Electron ${app.electron || '—'} · Node ${app.node} · ${app.platform}`;
+  el.aboutVersion.textContent = `v${app.version}`;
+  el.railVersion.textContent = `v${app.version}`;
+
+  const newest = data.code.recent[0];
+  el.detailKpis.innerHTML = [
+    kpiNode('源码文件', fmtNum(data.code.files), 'src 下'),
+    kpiNode('代码行', fmtNum(data.code.lines), '含 html/css'),
+    kpiNode('模块', String(data.code.byModule.length), 'main / preload / renderer'),
+    kpiNode('最近改动', newest ? newest.ago : '—', newest ? newest.path.split('/').pop() : ''),
+  ].join('');
+
+  const maxLines = Math.max(...data.code.byModule.map((m) => m.lines), 1);
+  el.detailModules.innerHTML = data.code.byModule
+    .map((m) => {
+      const width = Math.max(4, Math.round((m.lines / maxLines) * 100));
+      return `<div class="bar-row">
+        <span class="bar-name">${escapeHtml(m.name)}</span>
+        <span class="bar-line"><i style="width:${width}%"></i></span>
+        <span class="bar-num">${fmtNum(m.lines)} 行</span>
+      </div>`;
+    })
+    .join('');
+
+  el.detailExt.innerHTML = Object.entries(data.code.byExt)
+    .sort((a, b) => b[1] - a[1])
+    .map(([ext, count]) => `<span class="ext-chip">${escapeHtml(ext)} <b>${count}</b></span>`)
+    .join('');
+
+  el.detailScripts.innerHTML = `<span class="ext-label">可跑脚本</span>${(data.scripts || [])
+    .map((name) => `<span class="ext-chip ext-chip--script">${escapeHtml(name)}</span>`)
+    .join('')}`;
+
+  el.detailRecent.innerHTML = data.code.recent
+    .map(
+      (file) => `<li>
+        <span class="file-path" title="${escapeHtml(file.path)}">${escapeHtml(file.path)}</span>
+        <span class="file-meta">${file.lines ? `${file.lines} 行 · ` : ''}${escapeHtml(file.ago)}</span>
+      </li>`
+    )
+    .join('');
+
+  const logs = data.changelog || [];
+  el.detailLogHint.textContent = logs.length ? `${logs.length} 条` : '未建档';
+  el.detailChangelog.innerHTML = logs.length
+    ? logs
+        .map(
+          (entry) => `<div class="tl-item">
+            <div class="tl-head">
+              <span class="tl-ver">v${escapeHtml(entry.version || '—')}</span>
+              <span class="tl-date">${escapeHtml(entry.date || '')}</span>
+            </div>
+            <div class="tl-title">${escapeHtml(entry.title || '')}</div>
+            ${
+              Array.isArray(entry.items) && entry.items.length
+                ? `<ul class="tl-list">${entry.items.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`
+                : ''
+            }
+          </div>`
+        )
+        .join('')
+    : '<p class="empty">还没有改动记录。第一次交付后补一份 CHANGELOG.workbench.json。</p>';
+
+  renderOps(data);
+}
+
+function renderOps(data) {
+  if (data.app && data.app.packaged) {
+    el.detailOps.innerHTML =
+      '<div class="op-note">打包版不执行命令：源码在 asar 里跑 npm 没有意义。要看测试与打包结果，请在源码目录执行。</div>';
+    return;
+  }
+
+  const ops = [
+    { id: 'open-folder', label: '打开项目目录', desc: '在资源管理器里定位源码' },
+    { id: 'inspect', label: '重新体检', desc: '重扫源码规模与改动' },
+    { id: 'test', label: '跑单元测试', desc: 'npm test，约十几秒' },
+    { id: 'build:win', label: '打包 Windows 安装包', desc: 'npm run build:win，会覆盖 dist', danger: true },
+  ];
+
+  el.detailOps.innerHTML = ops
+    .map(
+      (op) => `<button class="op-btn ${op.danger ? 'op-btn--danger' : ''}" data-op="${op.id}">
+        <span class="op-label">${op.label}</span>
+        <span class="op-desc">${op.desc}</span>
+      </button>`
+    )
+    .join('');
+
+  el.detailOps.querySelectorAll('[data-op]').forEach((btn) => {
+    btn.addEventListener('click', () => handleOp(btn.dataset.op, btn));
+  });
+}
+
+async function handleOp(op, btn) {
+  if (!needBridge('执行操作')) return;
+
+  if (op === 'open-folder') {
+    bridge.openProject();
+    toast('已在资源管理器里打开');
+    return;
+  }
+
+  if (op === 'inspect') {
+    loadProjectDetail(true);
+    toast('正在重扫');
+    return;
+  }
+
+  if (op === 'build:win') {
+    const ok = window.confirm('打包会覆盖 dist 目录，并需要先退出正在运行的隐藏式个人助手。继续？');
+    if (!ok) return;
+  }
+
+  const label = btn ? btn.querySelector('.op-label').textContent : op;
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add('is-busy');
+  }
+  el.detailConsole.hidden = false;
+  el.detailConsole.textContent = `$ npm run ${op}\n正在执行…`;
+
+  try {
+    const result = await bridge.runScript(op);
+    el.detailConsole.textContent = `$ npm run ${op}\n退出码 ${result.code} · ${(result.ms / 1000).toFixed(1)}s\n\n${result.output || '（无输出）'}`;
+    toast(`${label}${result.ok ? '完成' : '失败'}`);
+  } catch (err) {
+    el.detailConsole.textContent = `$ npm run ${op}\n启动失败：${err && err.message}`;
+    toast('命令没跑起来');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove('is-busy');
+    }
+  }
+}
+
+async function loadProjectDetail(force) {
+  if (detailLoading) return;
+  if (!needBridge('读取项目信息')) return;
+  detailLoading = true;
+  el.detailSub.textContent = '正在读取…';
+  try {
+    const data = await bridge.inspectProject();
+    renderDetail(data);
+  } catch (err) {
+    el.detailSub.textContent = '读取失败';
+  } finally {
+    detailLoading = false;
+  }
+}
+
+function openProjectDetail() {
+  switchView('project-detail');
+  loadProjectDetail();
+}
+
+/* ============================================================
+ * 知识库
+ * ============================================================ */
+
+let kbLoaded = false;
+
+function renderKbResults(payload) {
+  if (!payload || !payload.ok) {
+    el.kbList.innerHTML = `<p class="empty">${escapeHtml((payload && payload.error) || '检索失败')}</p>`;
+    return;
+  }
+
+  const results = payload.results || [];
+  const hasQuery = Boolean(el.kbInput.value.trim());
+
+  if (hasQuery) {
+    el.kbMeta.textContent = `命中 ${payload.total} 篇${payload.scanned ? ` · 共扫 ${payload.scanned} 篇` : ''}`;
+  } else {
+    el.kbMeta.textContent =
+      payload.total > results.length
+        ? `共 ${payload.total} 篇 · 显示最近 ${results.length} 篇`
+        : `共 ${payload.total} 篇 · 按最近改动排序`;
+  }
+
+  if (!results.length) {
+    const keyword = el.kbInput.value.trim();
+
+    // 一篇文档都没有：别只告诉用户「空」，告诉他该往哪放
+    if (!payload.scanned) {
+      el.kbList.innerHTML = `<div class="kb-empty">
+        <p class="empty">这个文件夹里还没有 Markdown 或文本笔记。</p>
+        <p class="kb-empty__hint">把笔记放进去，这里就能按标题和正文搜到。</p>
+        <button class="ghost-btn" id="kb-open-folder">打开知识库文件夹</button>
+      </div>`;
+      const openBtn = document.getElementById('kb-open-folder');
+      if (openBtn) {
+        openBtn.addEventListener('click', () => {
+          if (bridge && bridge.openPath) bridge.openPath('');
+        });
+      }
+      return;
+    }
+
+    el.kbList.innerHTML = keyword
+      ? `<p class="empty">没有找到含「${escapeHtml(keyword)}」的文档。英文缩写按整词匹配，可以换个词。</p>`
+      : '<p class="empty">这里还没有 Markdown 或文本笔记。</p>';
+    return;
+  }
+
+  el.kbList.innerHTML = results
+    .map(
+      (doc) => `<div class="kb-item" data-path="${escapeHtml(doc.path)}" role="button" tabindex="0">
+        <div class="kb-head">
+          <span class="kb-title">${escapeHtml(doc.title)}</span>
+          <span class="kb-time">${escapeHtml(agoText(doc.mtime))}</span>
+        </div>
+        <div class="kb-path">${escapeHtml(doc.path)}</div>
+        <p class="kb-snippet">${escapeHtml(doc.snippet || doc.preview || '')}</p>
+        <button class="kb-reveal" data-reveal title="在资源管理器里定位">定位</button>
+      </div>`
+    )
+    .join('');
+
+  el.kbList.querySelectorAll('.kb-item').forEach((node) => {
+    const open = () => bridge && bridge.openPath && bridge.openPath(node.dataset.path);
+    node.addEventListener('click', (event) => {
+      if (event.target.closest('[data-reveal]')) return;
+      open();
+    });
+    node.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') open();
+    });
+    const reveal = node.querySelector('[data-reveal]');
+    if (reveal) {
+      reveal.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (bridge && bridge.revealPath) bridge.revealPath(node.dataset.path);
+      });
+    }
+  });
+}
+
+async function searchKb(query) {
+  if (!needBridge('检索知识库')) return;
+  el.kbMeta.textContent = '正在扫描…';
+  try {
+    const payload = await bridge.kbSearch(query);
+    renderKbResults(payload);
+  } catch (err) {
+    el.kbMeta.textContent = '检索失败';
+  }
+}
+
+/* ---------------- 主题 ---------------- */
+
+function applyTheme(theme) {
+  state.theme = theme === 'dark' ? 'dark' : 'light';
+  document.body.dataset.theme = state.theme;
+  $$('#theme-seg [data-theme-set]').forEach((btn) => {
+    btn.classList.toggle('is-on', btn.dataset.themeSet === state.theme);
+  });
+  save(true);
+}
+
+/* ---------------- 提醒 ---------------- */
+
+let remData = null;
+let remView = 'all';
+let remTimer = null;
+
+const REM_SAMPLE = `{
+  "source": "QRAP",
+  "items": [
+    {
+      "id": "Q-1001",
+      "title": "A柱护板划伤未结案",
+      "detail": "客户投诉批次 B2601",
+      "severity": "高",
+      "owner": "张三",
+      "due": "2026-11-20",
+      "createdAt": "2026-11-12",
+      "status": "处理中",
+      "url": "http://你的系统地址/issue/Q-1001"
+    }
+  ]
+}`;
+
+const REM_TYPE_TEXT = {
+  overdue: '超期未关闭',
+  stale: '挂起超时',
+  severity: '高优先级',
+  keyword: '关键词',
+};
+
+function ruleCondition(rule) {
+  const days = Number(rule.days) || 0;
+  if (rule.type === 'overdue') {
+    return days > 0 ? `截止日期过 ${days} 天仍未关闭` : '过了截止日期仍未关闭';
+  }
+  if (rule.type === 'stale') return `登记超过 ${days || 7} 天仍未关闭`;
+  if (rule.type === 'severity') return '标记为高优先级且未关闭';
+  if (rule.type === 'keyword') return `标题或详情含「${rule.keyword || '—'}」且未关闭`;
+  return '';
+}
+
+function todayDay() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function updateReminderBadge(counts) {
+  const n = counts ? Number(counts.open) || 0 : 0;
+  el.railReminderBadge.hidden = n <= 0;
+  el.railReminderBadge.textContent = n > 99 ? '99+' : String(n);
+  el.statReminders.textContent = String(n);
+}
+
+function renderReminderStatus(data) {
+  if (!data || !data.status) {
+    el.remStatus.innerHTML = '<span>提醒功能需要在桌面版里使用。</span>';
+    return;
+  }
+  const status = data.status;
+  const portText = status.port
+    ? `接收端 <b>127.0.0.1:${status.port}</b>`
+    : `<span class="rem-status__warn">接收端未启动${status.portError ? `（${escapeHtml(status.portError)}）` : ''}</span>`;
+  const lastPush = status.lastPushAt
+    ? `最近推送 <b>${escapeHtml(status.lastPushAt.slice(0, 16).replace('T', ' '))}</b>`
+    : '还没有收到推送';
+  const sources = (data.sources || []).length
+    ? `来源 <b>${data.sources.map((s) => escapeHtml(s.name)).join(' · ')}</b>`
+    : '来源 —';
+  el.remStatus.innerHTML = `<span>${portText}</span><span>${lastPush}</span><span>${sources}</span>`;
+}
+
+function renderReminderKpis(counts) {
+  const c = counts || {};
+  const cells = [
+    { num: c.open || 0, label: '待处理', hint: '未标记完成' },
+    { num: c.manage || 0, label: '需管理', hint: '命中问题清单规则' },
+    { num: c.high || 0, label: '高优先级', hint: '需要先看' },
+    { num: c.today || 0, label: '今日新增', hint: '今天收到或登记' },
+  ];
+  el.remKpis.innerHTML = cells
+    .map(
+      (cell) => `<div class="kpi">
+        <span class="kpi-num">${cell.num}</span>
+        <span class="kpi-label">${cell.label}</span>
+        <span class="kpi-hint">${cell.hint}</span>
+      </div>`
+    )
+    .join('');
+}
+
+function remItemHtml(item) {
+  const overdue = item.due && item.due < todayDay() && !item.done;
+  const tags = (item.hits || [])
+    .map((name) => `<span class="rem-tag">${escapeHtml(name)}</span>`)
+    .join('');
+  return `<div class="rem-item ${item.done ? 'is-done' : ''}">
+    <button class="rem-check ${item.done ? 'is-on' : ''}" data-rem-done="${escapeHtml(item.id)}" type="button" title="${item.done ? '标记未完成' : '标记完成'}">✓</button>
+    <div class="rem-main">
+      <div class="rem-title">
+        <span>${escapeHtml(item.title)}</span>
+        <em class="rem-src">${escapeHtml(item.source)}</em>
+        ${item.severity === 'high' ? '<em class="rem-sev rem-sev--high">高</em>' : ''}
+      </div>
+      ${item.detail ? `<div class="rem-detail">${escapeHtml(item.detail)}</div>` : ''}
+      ${tags ? `<div class="rem-tags">${tags}</div>` : ''}
+    </div>
+    <div class="rem-meta">
+      ${item.due ? `<span class="${overdue ? 'is-overdue' : ''}">${overdue ? '超期 ' : '截止 '}${escapeHtml(item.due.slice(5))}</span>` : ''}
+      ${item.url ? `<a class="rem-open" href="#" data-rem-url="${escapeHtml(item.url)}">打开</a>` : ''}
+    </div>
+  </div>`;
+}
+
+function renderReminderList(data) {
+  if (!data || !Array.isArray(data.items)) {
+    el.remList.innerHTML = '<p class="empty">提醒功能需要在桌面版里使用。</p>';
+    el.remCount.textContent = '—';
+    return;
+  }
+
+  const all = data.items;
+  let items = all;
+  if (remView === 'manage') items = all.filter((it) => it.needManage && !it.done);
+  else if (remView === 'high') items = all.filter((it) => it.severity === 'high' && !it.done);
+  else if (remView === 'done') items = all.filter((it) => it.done);
+  else items = all.filter((it) => !it.done);
+
+  el.remCount.textContent = `${items.length} 条${remView === 'done' ? '已完成' : ''}`;
+
+  if (!items.length) {
+    const tips = {
+      all: '还没有待处理的提醒。等定时任务推送，或者到右边看怎么接。',
+      manage: '没有命中规则的问题。规则可以在右边调。',
+      high: '没有高优先级的待处理项。',
+      done: '还没有标记完成的提醒。',
+    };
+    el.remList.innerHTML = `<p class="empty">${tips[remView] || tips.all}</p>`;
+    return;
+  }
+
+  el.remList.innerHTML = items.map(remItemHtml).join('');
+}
+
+function renderReminderRules(rules) {
+  const list = Array.isArray(rules) ? rules : [];
+  if (!list.length) {
+    el.remRules.innerHTML = '<p class="empty">还没有规则。下面加一条。</p>';
+    return;
+  }
+  el.remRules.innerHTML = list
+    .map(
+      (rule) => `<div class="rule-item">
+        <label class="rule-switch">
+          <input type="checkbox" data-rule-toggle="${escapeHtml(rule.id)}" ${rule.enabled ? 'checked' : ''} />
+          <span></span>
+        </label>
+        <div class="rule-main">
+          <div class="rule-name">${escapeHtml(rule.name)}</div>
+          <div class="rule-cond">${escapeHtml(ruleCondition(rule))}${rule.source ? ` · 仅 ${escapeHtml(rule.source)}` : ''}</div>
+        </div>
+        <button class="rule-del" data-rule-del="${escapeHtml(rule.id)}" type="button" title="删除规则">×</button>
+      </div>`
+    )
+    .join('');
+}
+
+function renderReminderIntake(status) {
+  if (!status) {
+    el.remIntake.innerHTML = '<p class="intake-empty">桌面版可用。</p>';
+    return;
+  }
+  const portLine = status.port
+    ? `<div class="intake-row">
+         <span class="intake-label">推送地址</span>
+         <code>http://127.0.0.1:${status.port}/reminder</code>
+       </div>`
+    : `<div class="intake-row">
+         <span class="intake-label">推送地址</span>
+         <code>未启动${status.portError ? ` · ${escapeHtml(status.portError)}` : ''}</code>
+       </div>`;
+
+  el.remIntake.innerHTML = `
+    ${portLine}
+    <div class="intake-row">
+      <span class="intake-label">收件箱</span>
+      <code>${escapeHtml(status.inbox)}</code>
+    </div>
+    <p class="intake-note">两种投递都行：POST 一段 JSON 到上面的地址，或把 <code>.json</code> 文件放进收件箱（15 秒扫一次）。字段中英文都认；同一 id 重复推送只更新，不会重复。</p>
+    <pre class="intake-sample">${escapeHtml(REM_SAMPLE)}</pre>
+    <p class="intake-note">命令行测试：<br /><code>curl -X POST http://127.0.0.1:${status.port || 17321}/reminder -H "Content-Type: application/json" -d @push.json</code></p>
+  `;
+}
+
+function renderReminder(data) {
+  if (!data || data.ok === false) {
+    const message = (data && data.error) || '读取提醒失败';
+    el.remStatus.innerHTML = `<span>${escapeHtml(message)}</span>`;
+    el.remKpis.innerHTML = '';
+    el.remList.innerHTML = `<p class="empty">${escapeHtml(message)}</p>`;
+    return;
+  }
+  renderReminderStatus(data);
+  renderReminderKpis(data.counts);
+  renderReminderList(data);
+  renderReminderRules(data.rules);
+  renderReminderIntake(data.status);
+  updateReminderBadge(data.counts);
+}
+
+async function loadReminders() {
+  if (!bridge || !bridge.reminderList) {
+    renderReminder(null);
+    updateReminderBadge(null);
+    return;
+  }
+  try {
+    const data = await bridge.reminderList({ view: 'all' });
+    remData = data;
+    // 不在提醒页时只更新角标，避免后台刷新把用户正在看的列表重排
+    const active = document.querySelector('.view.is-active');
+    if (active && active.dataset.scene === 'reminder') renderReminder(data);
+    else updateReminderBadge(data.counts);
+  } catch (_) {
+    renderReminder({ ok: false, error: '读取提醒失败' });
+  }
+}
+
+async function toggleReminderDone(id, done) {
+  if (!bridge || !bridge.reminderDone) return;
+  const result = await bridge.reminderDone(id, done);
+  if (result && result.ok) {
+    await loadReminders();
+  } else {
+    toast((result && result.error) || '操作失败');
+  }
+}
+
+async function saveReminderRules(rules) {
+  if (!bridge || !bridge.reminderSaveRules) return false;
+  const result = await bridge.reminderSaveRules(rules);
+  if (result && result.ok) {
+    await loadReminders();
+    return true;
+  }
+  toast((result && result.error) || '规则保存失败');
+  return false;
+}
+
+/* ---------------- 任务看板 & 项目管理（默认独立，按需可选联动，Schema v3） ---------------- */
+
+const KANBAN_LOCAL_KEY = 'saint.workbench.kanban.v3';
+let kanbanData = { version: 3, updatedAt: '', projects: [], tasks: [], archived: [] };
+let kanbanFilterProjectId = 'ALL'; // 'ALL' | 'DAILY' | <projectId>
+let activeProjectDetailId = null;
+
+function kanbanDetailProject() {
+  if (!activeProjectDetailId) return null;
+  return (kanbanData.projects || []).find((p) => p.id === activeProjectDetailId) || null;
+}
+
+function projectById(id) {
+  if (!id) return null;
+  return (kanbanData.projects || []).find((p) => p.id === id) || null;
+}
+
+function projectSubtaskStats(project) {
+  let todo = 0;
+  let doing = 0;
+  let done = 0;
+  for (const t of (project && project.subtasks) || []) {
+    if (!t) continue;
+    if (t.status === 'done') done += 1;
+    else if (t.status === 'doing') doing += 1;
+    else todo += 1;
+  }
+  return { todo, doing, done, total: todo + doing + done };
+}
+
+function projectLinkedTasks(projectId) {
+  if (!projectId) return [];
+  return (kanbanData.tasks || []).filter((t) => t && t.projectId === projectId);
+}
+
+function computeProjectProgress(project) {
+  if (!project) return 0;
+  const st = projectSubtaskStats(project);
+  if (project.progressMode === 'subtasks' && st.total > 0) {
+    return Math.round((st.done / st.total) * 100);
+  }
+  const manual = Number(
+    project.manualProgress !== undefined ? project.manualProgress : project.progress
+  );
+  return Number.isFinite(manual) ? Math.max(0, Math.min(100, Math.round(manual))) : 0;
+}
+
+function syncProjectProgressInMemory() {
+  for (const p of kanbanData.projects || []) {
+    p.progress = computeProjectProgress(p);
+  }
+}
+
+function inferReportTypeClient(target) {
+  const value = String(target || '').trim();
+  if (!value) return 'file';
+  if (/^https?:\/\//i.test(value)) return 'url';
+  const dot = value.lastIndexOf('.');
+  const ext = dot >= 0 ? value.slice(dot).toLowerCase() : '';
+  if (ext === '.docx' || ext === '.doc') return 'docx';
+  if (ext === '.pptx' || ext === '.ppt') return 'pptx';
+  if (ext === '.xlsx' || ext === '.xls') return 'xlsx';
+  if (ext === '.pdf') return 'pdf';
+  if (ext === '.html' || ext === '.htm') return 'html';
+  if (ext === '.md' || ext === '.markdown') return 'md';
+  if (ext === '.csv') return 'csv';
+  if (ext === '.txt') return 'txt';
+  return 'file';
+}
+
+function renderReportsList(container, project) {
+  if (!container) return;
+  const reports = Array.isArray(project && project.reports) ? project.reports : [];
+  if (!reports.length) {
+    container.innerHTML =
+      '<p class="empty">还没有附带汇报资料。点上方「选择本地文件」或「添加链接/路径」即可挂到本项目下。</p>';
+    return;
+  }
+  container.innerHTML = reports
+    .map((r) => {
+      const isUrl = /^https?:\/\//i.test(String(r.path || ''));
+      const revealBtn = !isUrl
+        ? `<button class="kbd-act-btn" type="button" data-rep-act="reveal" data-rep-id="${escapeHtml(r.id)}" title="在文件夹中定位">定位</button>`
+        : '';
+      return `<div class="kp-rep-item">
+        <span class="kp-rep-badge">${escapeHtml(r.type || inferReportTypeClient(r.path))}</span>
+        <div class="kp-rep-main">
+          <div class="kp-rep-title">${escapeHtml(r.title)}</div>
+          <div class="kp-rep-path">${escapeHtml(r.path)}</div>
+          ${r.note ? `<div class="kp-rep-note">${escapeHtml(r.note)}</div>` : ''}
+        </div>
+        <div class="kp-rep-actions">
+          <button class="kbd-act-btn" type="button" data-rep-act="open" data-rep-id="${escapeHtml(r.id)}">打开</button>
+          ${revealBtn}
+          <button class="kbd-act-btn kbd-act-btn--del" type="button" data-rep-act="del" data-rep-id="${escapeHtml(r.id)}" title="移除关联">×</button>
+        </div>
+      </div>`;
+    })
+    .join('');
+}
+
+async function openReportTarget(target) {
+  const val = String(target || '').trim();
+  if (!val) return;
+  if (bridge && bridge.kanbanOpenReport) {
+    const res = await bridge.kanbanOpenReport(val);
+    if (!res || !res.ok) {
+      toast((res && res.error) || '无法打开该资料');
+    }
+    return;
+  }
+  if (/^https?:\/\//i.test(val)) {
+    window.open(val, '_blank');
+  } else {
+    toast('本地文件需要在桌面版里打开');
+  }
+}
+
+async function revealReportTarget(target) {
+  const val = String(target || '').trim();
+  if (!val) return;
+  if (!needBridge('定位文件') || !bridge.kanbanRevealReport) return;
+  const res = await bridge.kanbanRevealReport(val);
+  if (!res || !res.ok) {
+    toast((res && res.error) || '定位文件失败');
+  }
+}
+
+async function pickAndAttachReport(project) {
+  if (!project) return;
+  if (!needBridge('选择本地文件') || !bridge.kanbanPickFile) return;
+  const res = await bridge.kanbanPickFile();
+  if (!res || res.canceled) return;
+  if (!res.ok || !res.filePath) {
+    toast((res && res.error) || '未能读取文件路径');
+    return;
+  }
+  const existing = Array.isArray(project.reports) ? project.reports : [];
+  if (existing.some((r) => r.path === res.filePath)) {
+    toast('该资料已在本项目中');
+    return;
+  }
+  project.reports = [
+    ...existing,
+    {
+      id: uid(),
+      title: res.name || res.filePath,
+      path: res.filePath,
+      type: res.type || inferReportTypeClient(res.filePath),
+      note: '',
+      updatedAt: todayDay(),
+    },
+  ];
+  project.updatedAt = todayDay();
+  if (await saveKanban()) toast(`已附加：${res.name}`);
+}
+
+function renderKanbanProjectDetail(project) {
+  if (!project) return;
+  const st = projectSubtaskStats(project);
+  const linked = projectLinkedTasks(project.id);
+  const prog = computeProjectProgress(project);
+  const mode = project.progressMode === 'subtasks' ? 'subtasks' : 'manual';
+
+  el.kpCode.textContent = project.code;
+  el.kpName.textContent = project.name;
+  el.kpStatus.value = project.status || '进行中';
+  el.kpProgMode.value = mode;
+  el.kpProgress.value = String(prog);
+  el.kpProgressVal.textContent = `${prog}%`;
+  el.kpProgHint.textContent =
+    mode === 'subtasks'
+      ? st.total > 0
+        ? `自动计算：已完成 ${st.done} / 共 ${st.total} 项子任务`
+        : '暂无子任务，暂按基线值显示'
+      : '手动锁定（拖动滑块调整）';
+
+  el.kpStage.value = project.stage || '';
+  el.kpNext.value = project.nextStep || '';
+  el.kpBlocker.value = project.blocker || '';
+
+  const repLen = (project.reports || []).length;
+  el.kpKpis.innerHTML = [
+    kpiNode('实时进度', `${prog}%`, mode === 'subtasks' ? '按项目子任务计算' : '手动模式'),
+    kpiNode('进行中 / 待办', `${st.doing} / ${st.todo}`, '本项目子任务'),
+    kpiNode('已完成子任务', String(st.done), `共 ${st.total} 项`),
+    kpiNode('汇报资料', String(repLen), '可一键打开'),
+  ].join('');
+
+  const subtasks = [...((project && project.subtasks) || [])].sort((a, b) => {
+    const rank = { doing: 0, todo: 1, done: 2 };
+    return (rank[a.status] ?? 9) - (rank[b.status] ?? 9);
+  });
+
+  el.kpTasksList.innerHTML = subtasks.length
+    ? subtasks
+        .map((t) => {
+          const isDone = t.status === 'done';
+          const statusLabel = isDone ? '已完成' : t.status === 'doing' ? '进行中' : '待办';
+          const badgeCls = isDone ? 'is-done' : t.status === 'todo' ? 'is-todo' : '';
+          const nextMove =
+            t.status === 'todo' ? 'doing' : t.status === 'doing' ? 'todo' : 'doing';
+          const moveText = t.status === 'todo' ? '开始做' : t.status === 'doing' ? '退待办' : '重开';
+          return `<div class="kp-task-row ${isDone ? 'is-done' : ''}">
+            <button class="kt-card-check ${isDone ? 'is-on' : ''}" type="button" data-kp-task-act="toggle" data-kp-task-id="${escapeHtml(t.id)}" title="${isDone ? '标为未完成' : '勾选完成'}">✓</button>
+            <span class="kp-task-row-title">${escapeHtml(t.title)}</span>
+            <span class="kp-task-row-badge ${badgeCls}">${statusLabel}</span>
+            <button class="kbd-act-btn" type="button" data-kp-task-act="move" data-kp-target="${nextMove}" data-kp-task-id="${escapeHtml(t.id)}">${moveText}</button>
+            <button class="kbd-act-btn kbd-act-btn--del" type="button" data-kp-task-act="del" data-kp-task-id="${escapeHtml(t.id)}" title="删除">×</button>
+          </div>`;
+        })
+        .join('')
+    : '<p class="empty">本项目还没有子任务，可在上方直接添加（不会自动写入任务看板）。</p>';
+
+  if (el.kpLinkedWrap && el.kpLinkedList) {
+    if (linked.length > 0) {
+      el.kpLinkedWrap.hidden = false;
+      el.kpLinkedList.innerHTML = linked
+        .map((t) => {
+          const isDone = t.status === 'done';
+          const statusLabel = isDone ? '已完成' : t.status === 'doing' ? '进行中' : '待办';
+          const badgeCls = isDone ? 'is-done' : t.status === 'todo' ? 'is-todo' : '';
+          return `<div class="kp-task-row ${isDone ? 'is-done' : ''}">
+            <button class="kt-card-check ${isDone ? 'is-on' : ''}" type="button" data-kp-linked-toggle="${escapeHtml(t.id)}" title="${isDone ? '标为未完成' : '勾选完成'}">✓</button>
+            <span class="kp-task-row-title">${escapeHtml(t.title)}</span>
+            <span class="kp-task-row-badge ${badgeCls}">${statusLabel}</span>
+            <button class="kbd-act-btn" type="button" data-kp-linked-jump="${escapeHtml(project.id)}" title="去任务看板查看">看板</button>
+          </div>`;
+        })
+        .join('');
+    } else {
+      el.kpLinkedWrap.hidden = true;
+      el.kpLinkedList.innerHTML = '';
+    }
+  }
+
+  renderReportsList(el.kpReportsList, project);
+}
+
+function openKanbanProjectDetail(projectId) {
+  activeProjectDetailId = projectId;
+  const proj = kanbanDetailProject();
+  if (!proj) return;
+  switchView('kanban-project-detail');
+  renderKanbanProjectDetail(proj);
+}
+
+function updateKanbanBadge() {
+  const openCount = (kanbanData.tasks || []).filter((t) => t.status !== 'done').length;
+  if (el.railKanbanBadge) {
+    el.railKanbanBadge.hidden = openCount <= 0;
+    el.railKanbanBadge.textContent = openCount > 99 ? '99+' : String(openCount);
+  }
+  renderStats();
+}
+
+function kbStatusClass(status) {
+  if (status === '洽谈') return 'is-warn';
+  if (status === '已完成') return 'is-ok';
+  return '';
+}
+
+function renderTaskProjectOptions() {
+  if (!el.ktProject) return;
+  const projects = kanbanData.projects || [];
+  const prev = el.ktProject.value;
+  el.ktProject.innerHTML = projects.length
+    ? projects
+        .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.code)} · ${escapeHtml(p.name)}</option>`)
+        .join('')
+    : '<option value="">暂无可用项目</option>';
+  if (prev && projects.some((p) => p.id === prev)) {
+    el.ktProject.value = prev;
+  } else if (kanbanFilterProjectId !== 'ALL' && kanbanFilterProjectId !== 'DAILY' && projects.some((p) => p.id === kanbanFilterProjectId)) {
+    el.ktProject.value = kanbanFilterProjectId;
+  }
+  if (el.ktLinkToggle) {
+    el.ktLinkToggle.disabled = projects.length === 0;
+    if (projects.length === 0) {
+      el.ktLinkToggle.checked = false;
+      el.ktProject.hidden = true;
+    } else {
+      el.ktProject.hidden = !el.ktLinkToggle.checked;
+    }
+  }
+}
+
+function renderKanbanFilterBar() {
+  if (!el.kbFilterBar) return;
+  const tasks = kanbanData.tasks || [];
+  const linkedMap = new Map();
+  for (const t of tasks) {
+    if (!t || !t.projectId) continue;
+    const proj = projectById(t.projectId);
+    if (!proj) continue;
+    linkedMap.set(proj.id, (linkedMap.get(proj.id) || 0) + (t.status !== 'done' ? 1 : 0));
+  }
+
+  // 没有任何手动联动了项目的任务时隐藏筛选条，保持个人看板纯粹简洁
+  if (linkedMap.size === 0) {
+    kanbanFilterProjectId = 'ALL';
+    el.kbFilterBar.hidden = true;
+    el.kbFilterBar.innerHTML = '';
+    return;
+  }
+
+  el.kbFilterBar.hidden = false;
+  const openTotal = tasks.filter((t) => t.status !== 'done').length;
+  const dailyOpen = tasks.filter((t) => !t.projectId && t.status !== 'done').length;
+
+  const pills = [
+    `<button class="kt-filter-pill ${kanbanFilterProjectId === 'ALL' ? 'is-on' : ''}" type="button" data-kt-filter="ALL">全部任务 <em>${openTotal}</em></button>`,
+    `<button class="kt-filter-pill ${kanbanFilterProjectId === 'DAILY' ? 'is-on' : ''}" type="button" data-kt-filter="DAILY">个人事项 <em>${dailyOpen}</em></button>`,
+  ];
+
+  for (const p of kanbanData.projects || []) {
+    if (!linkedMap.has(p.id)) continue;
+    const active = kanbanFilterProjectId === p.id ? 'is-on' : '';
+    pills.push(
+      `<button class="kt-filter-pill ${active}" type="button" data-kt-filter="${escapeHtml(p.id)}">${escapeHtml(p.code)} · ${escapeHtml(p.name)} <em>${linkedMap.get(p.id)}</em></button>`
+    );
+  }
+  el.kbFilterBar.innerHTML = pills.join('');
+}
+
+function kbCardHtml(task) {
+  const isDone = task.status === 'done';
+  const proj = projectById(task.projectId);
+  const projBadge = proj
+    ? `<button class="kt-proj-chip" type="button" data-kt-jump-proj="${escapeHtml(proj.id)}" title="打开联动项目：${escapeHtml(proj.name)}">联动 · ${escapeHtml(proj.code)} ${escapeHtml(proj.name)}</button>`
+    : '';
+
+  const pillCls =
+    task.tone === 'warn'
+      ? 'kbd-pill--warn'
+      : task.tone === 'red'
+      ? 'kbd-pill--red'
+      : task.tone === 'gray'
+      ? 'kbd-pill--gray'
+      : '';
+  const leftBtn =
+    task.status !== 'todo'
+      ? `<button class="kbd-act-btn" type="button" data-kb-act="left" data-kb-card="${escapeHtml(task.id)}" title="左移一列">←</button>`
+      : '';
+  const rightBtn =
+    task.status !== 'done'
+      ? `<button class="kbd-act-btn" type="button" data-kb-act="right" data-kb-card="${escapeHtml(task.id)}" title="右移一列">→</button>`
+      : '';
+
+  return `<div class="kbd-task ${isDone ? 'is-done' : ''}">
+    <div class="kbd-task-top">
+      <button class="kt-card-check ${isDone ? 'is-on' : ''}" type="button" data-kb-act="toggle" data-kb-card="${escapeHtml(task.id)}" title="${isDone ? '标为未完成' : '勾选完成'}">✓</button>
+      <div class="kbd-task-title">${escapeHtml(task.title)}</div>
+    </div>
+    ${task.desc ? `<div class="kbd-task-desc">${escapeHtml(task.desc)}</div>` : ''}
+    <div class="kbd-task-foot">
+      ${projBadge}
+      ${task.priority === 'high' ? '<span class="kt-prio-high">高优</span>' : ''}
+      ${task.tag ? `<span class="kbd-pill ${pillCls}">${escapeHtml(task.tag)}</span>` : ''}
+      ${task.when ? `<span class="kbd-when">${escapeHtml(task.when)}</span>` : ''}
+      <div class="kbd-task-acts">
+        ${leftBtn}
+        ${rightBtn}
+        <button class="kbd-act-btn kbd-act-btn--del" type="button" data-kb-act="del" data-kb-card="${escapeHtml(task.id)}" title="删除">×</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderKanbanBoard() {
+  renderTaskProjectOptions();
+  renderKanbanFilterBar();
+
+  const allTasks = kanbanData.tasks || [];
+  let filtered = allTasks;
+  if (kanbanFilterProjectId === 'DAILY') {
+    filtered = allTasks.filter((t) => !t.projectId);
+  } else if (kanbanFilterProjectId !== 'ALL') {
+    filtered = allTasks.filter((t) => t.projectId === kanbanFilterProjectId);
+  }
+
+  const todoList = filtered.filter((t) => t.status === 'todo');
+  const doingList = filtered.filter((t) => t.status === 'doing');
+  const doneList = filtered.filter((t) => t.status === 'done');
+  const pct = filtered.length ? Math.round((doneList.length / filtered.length) * 100) : 0;
+
+  if (el.kbKpis) {
+    el.kbKpis.innerHTML = [
+      kpiNode('待办', String(todoList.length), '待开始'),
+      kpiNode('进行中', String(doingList.length), '正在推进'),
+      kpiNode('已完成', String(doneList.length), '已勾选闭环'),
+      kpiNode('当前视图完成率', `${pct}%`, `共 ${filtered.length} 项任务`),
+    ].join('');
+  }
+
+  const cols = [
+    [todoList, el.kbdColTodo, el.kbdCntTodo],
+    [doingList, el.kbdColDoing, el.kbdCntDoing],
+    [doneList, el.kbdColDone, el.kbdCntDone],
+  ];
+  cols.forEach(([items, listEl, cntEl]) => {
+    if (!listEl || !cntEl) return;
+    cntEl.textContent = String(items.length);
+    listEl.innerHTML = items.length
+      ? items.map((t) => kbCardHtml(t)).join('')
+      : '<p class="empty">暂无任务</p>';
+  });
+}
+
+function renderKanban() {
+  syncProjectProgressInMemory();
+  updateKanbanBadge();
+  renderKanbanBoard();
+  renderProjects();
+  const detailProj = kanbanDetailProject();
+  if (detailProj) {
+    renderKanbanProjectDetail(detailProj);
+  } else {
+    activeProjectDetailId = null;
+  }
+}
+
+async function loadKanban(showErrorToast = false) {
+  if (bridge && bridge.kanbanLoad) {
+    try {
+      const res = await bridge.kanbanLoad();
+      if (res && Array.isArray(res.projects)) {
+        kanbanData = {
+          version: res.version || 3,
+          updatedAt: res.updatedAt || '',
+          projects: res.projects,
+          tasks: Array.isArray(res.tasks) ? res.tasks : [],
+          archived: Array.isArray(res.archived) ? res.archived : [],
+        };
+        if (res.ok === false && showErrorToast) {
+          toast(`读取看板失败：${res.error || '文件损坏'}`);
+        }
+        renderKanban();
+        return;
+      }
+    } catch (_) {
+      if (showErrorToast) toast('读取 kanban.json 失败');
+    }
+  }
+  try {
+    const raw = localStorage.getItem(KANBAN_LOCAL_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.projects)) kanbanData = parsed;
+    }
+  } catch (_) {}
+  renderKanban();
+}
+
+async function saveKanban() {
+  syncProjectProgressInMemory();
+  kanbanData.updatedAt = new Date().toISOString();
+  try {
+    localStorage.setItem(KANBAN_LOCAL_KEY, JSON.stringify(kanbanData));
+  } catch (_) {}
+  if (bridge && bridge.kanbanSave) {
+    try {
+      const res = await bridge.kanbanSave(kanbanData);
+      if (res && res.ok) {
+        kanbanData = {
+          version: res.version || 3,
+          updatedAt: res.updatedAt || kanbanData.updatedAt,
+          projects: res.projects,
+          tasks: Array.isArray(res.tasks) ? res.tasks : [],
+          archived: Array.isArray(res.archived) ? res.archived : [],
+        };
+        renderKanban();
+        return true;
+      }
+      toast((res && res.error) || '保存看板失败');
+      return false;
+    } catch (_) {
+      toast('保存看板失败');
+      return false;
+    }
+  }
+  renderKanban();
+  return true;
+}
+
+/* ---------------- 视图切换 ---------------- */
+
+const SCENES = {
+  home: '工作台',
+  kanban: '任务看板',
+  reminder: '提醒',
+  data: '质量数据',
+  projects: '项目',
+  'kanban-project-detail': '项目详情与资料',
+  'project-detail': '项目详情',
+  kb: '知识库',
+  tools: '快捷方式',
+  cloud: '账号与云同步',
+  settings: '设置',
+};
+
+function switchView(view) {
+  if (!SCENES[view]) return;
+  $$('.rail-btn[data-view]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.view === view);
+  });
+  $$('.view').forEach((section) => {
+    section.classList.toggle('is-active', section.dataset.scene === view);
+  });
+  el.crumb.textContent = SCENES[view];
+  el.scroll.scrollTop = 0;
+
+  if (view === 'kanban') loadKanban(true);
+  if (view === 'projects') loadKanban(false);
+  if (view === 'data') ensureMesLoaded(false);
+  if (view === 'reminder') loadReminders();
+  if (view === 'project-detail') loadProjectDetail();
+  if (view === 'cloud') loadCloudStatus();
+  if (view === 'settings') loadPrefs();
+  if (view === 'kb' && !kbLoaded) {
+    kbLoaded = true;
+    searchKb('');
+  }
+}
+
+/* ---------------- 账号与云同步 ---------------- */
+
+let cloudState = null;
+let cloudAuthMode = 'signin'; // 'signin' | 'signup'
+let selectedDavProvider = 'jianguoyun';
+
+function applyDavProviderUi(provider, fillDefaultUrl = false) {
+  selectedDavProvider = provider || 'jianguoyun';
+  const presets = (cloudState && cloudState.presets) || {};
+  const info = presets[selectedDavProvider] || {
+    defaultUrl: 'https://dav.jianguoyun.com/dav/',
+    guide: '请填写标准 WebDAV 服务地址与账号密码。',
+  };
+  if (el.davProviderGrid) {
+    el.davProviderGrid.querySelectorAll('[data-dav-provider]').forEach((btn) => {
+      btn.classList.toggle('is-on', btn.dataset.davProvider === selectedDavProvider);
+    });
+  }
+  if (el.davGuide) {
+    el.davGuide.textContent = info.guide || '';
+  }
+  if (fillDefaultUrl && el.davUrl) {
+    el.davUrl.value = info.defaultUrl || '';
+  }
+}
+
+function renderCloudStatus(st) {
+  if (!st) return;
+  cloudState = st;
+  const isOnline = st.mode === 'online';
+  const isLoggedIn = Boolean(st.session && st.session.loggedIn && st.session.user);
+  const userName = isLoggedIn ? st.session.user.name || st.session.user.email : '';
+
+  if (el.railCloudDot) {
+    el.railCloudDot.classList.toggle('is-online', isOnline);
+    el.railCloudDot.classList.toggle('is-syncing', Boolean(st.syncing));
+    el.railCloudDot.title = st.syncing ? '正在同步…' : isOnline ? '线上模式' : '离线模式';
+  }
+  if (el.btnCloudPill && el.cloudPillText) {
+    el.btnCloudPill.classList.toggle('is-online', isOnline);
+    el.cloudPillText.textContent = st.syncing
+      ? '同步中…'
+      : isOnline
+      ? `线上${userName ? ` · ${userName}` : ''}`
+      : '离线模式';
+  }
+
+  if (el.cloudModeBadge) {
+    el.cloudModeBadge.textContent = st.syncing ? '同步中…' : isOnline ? '线上模式' : '离线模式';
+    el.cloudModeBadge.classList.toggle('is-online', isOnline);
+  }
+  if (el.btnCloudModeToggle) {
+    el.btnCloudModeToggle.textContent = isOnline ? '切回离线模式' : '切换为线上模式';
+  }
+  if (el.cloudOverviewText) {
+    const parts = [];
+    parts.push(isOnline ? '当前已开启线上模式' : '当前处于本地离线模式');
+    if (isLoggedIn) parts.push(`云端账号：${st.session.user.email}`);
+    if (st.webdav && st.webdav.enabled) {
+      const pLabel = ((st.presets || {})[st.webdav.provider] || {}).label || st.webdav.provider;
+      parts.push(`网盘通道：${pLabel}`);
+    }
+    if (st.e2eeEnabled) parts.push('端到端加密已开启');
+    el.cloudOverviewText.textContent = parts.join(' · ') + '。';
+  }
+
+  if (el.sbUrl && document.activeElement !== el.sbUrl) {
+    el.sbUrl.value = (st.supabase && st.supabase.url) || '';
+  }
+  if (el.sbKey && document.activeElement !== el.sbKey) {
+    el.sbKey.placeholder =
+      st.supabase && st.supabase.hasAnonKey
+        ? '已安全加密保存（如需更换再粘贴）'
+        : '粘贴你的 Supabase anon public key';
+  }
+
+  if (el.cloudAuthBadge) {
+    el.cloudAuthBadge.textContent = isLoggedIn ? `已登录 · ${st.session.user.email}` : '未登录';
+  }
+  if (el.cloudAuthLoggedOut && el.cloudAuthLoggedIn) {
+    el.cloudAuthLoggedOut.hidden = isLoggedIn;
+    el.cloudAuthLoggedIn.hidden = !isLoggedIn;
+  }
+  if (isLoggedIn) {
+    if (el.authUserName) el.authUserName.textContent = st.session.user.name || '已登录用户';
+    if (el.authUserEmail) el.authUserEmail.textContent = st.session.user.email || '';
+  }
+
+  if (st.webdav) {
+    if (el.davEnabled) el.davEnabled.checked = Boolean(st.webdav.enabled);
+    applyDavProviderUi(st.webdav.provider || 'jianguoyun', false);
+    if (el.davUrl && document.activeElement !== el.davUrl) el.davUrl.value = st.webdav.url || '';
+    if (el.davUser && document.activeElement !== el.davUser) el.davUser.value = st.webdav.username || '';
+    if (el.davDir && document.activeElement !== el.davDir) {
+      el.davDir.value = st.webdav.remoteDir || '/隐藏式个人助手';
+    }
+    if (el.davPass && document.activeElement !== el.davPass) {
+      el.davPass.placeholder = st.webdav.hasPassword ? '已安全加密保存（留空不改）' : '填网盘应用密码';
+    }
+  }
+
+  if (st.scopes) {
+    if (el.syncScopeKanban) el.syncScopeKanban.checked = st.scopes.kanban !== false;
+    if (el.syncScopeState) el.syncScopeState.checked = st.scopes.workbenchState !== false;
+    if (el.syncScopeKb) el.syncScopeKb.checked = Boolean(st.scopes.kb);
+  }
+  if (el.syncE2eeEnabled) el.syncE2eeEnabled.checked = Boolean(st.e2eeEnabled);
+  if (el.syncE2eePass && document.activeElement !== el.syncE2eePass) {
+    el.syncE2eePass.placeholder = st.hasPassphrase
+      ? '已设置加密口令（留空不改）'
+      : '设置端到端加密口令';
+  }
+  if (st.autoSync) {
+    if (el.syncAutoStartup) el.syncAutoStartup.checked = st.autoSync.onStartup !== false;
+    if (el.syncAutoChange) el.syncAutoChange.checked = st.autoSync.onChange !== false;
+    if (el.syncInterval) el.syncInterval.value = String(st.autoSync.intervalMin ?? 10);
+  }
+
+  if (el.cloudLastSummary && st.lastSync) {
+    const timeText = st.lastSync.at ? st.lastSync.at.replace('T', ' ').slice(0, 19) : '—';
+    el.cloudLastSummary.textContent = `最近同步（${timeText}）：${st.lastSync.summary || '尚未同步'}`;
+  }
+  if (el.cloudLogList) {
+    const logs = Array.isArray(st.logs) ? st.logs : [];
+    el.cloudLogList.innerHTML = logs.length
+      ? logs
+          .map(
+            (item) => `<div class="cloud-log-row ${item.level === 'error' ? 'is-error' : ''}">
+              <span class="cloud-log-time">${escapeHtml((item.at || '').slice(11, 19))}</span>
+              <span class="cloud-log-msg">${escapeHtml(item.message || '')}</span>
+            </div>`
+          )
+          .join('')
+      : '<p class="empty">暂无同步日志</p>';
+  }
+}
+
+async function loadCloudStatus() {
+  if (!bridge || !bridge.cloudStatus) return;
+  try {
+    const res = await bridge.cloudStatus();
+    if (res && res.ok && res.status) {
+      renderCloudStatus(res.status);
+    }
+  } catch (_) {}
+}
+
+async function triggerCloudSync(direction = 'both') {
+  if (!needBridge('云同步') || !bridge.cloudSyncNow) return;
+  toast(direction === 'pull' ? '正在从云端拉取…' : direction === 'push' ? '正在推送到云端…' : '正在同步…');
+  const res = await bridge.cloudSyncNow({ direction, target: 'all' });
+  if (res && res.status) renderCloudStatus(res.status);
+  if (res && res.ok) {
+    if (res.reloadedKanban) await loadKanban(false);
+    if (res.reloadedState && bridge.stateLoad) {
+      const sRes = await bridge.stateLoad();
+      if (sRes && sRes.ok && sRes.state) applyIncomingWorkbenchState(sRes.state);
+    }
+    if (res.reloadedKb && kbLoaded) searchKb(el.kbInput ? el.kbInput.value.trim() : '');
+    toast(res.summary || '云同步完成');
+  } else {
+    toast((res && res.error) || '云同步失败');
+  }
+}
+
+/* ---------------- 悬浮球与手势偏好 ---------------- */
+
+function applyPrefsToDom(prefs) {
+  if (!prefs) return;
+  if (Array.isArray(prefs.corners) && el.prefCorner) {
+    el.prefCorner.innerHTML = prefs.corners
+      .map((c) => `<option value="${escapeHtml(c.value)}">${escapeHtml(c.label)}</option>`)
+      .join('');
+  }
+  if (Array.isArray(prefs.sites) && el.prefPrimarySite) {
+    el.prefPrimarySite.innerHTML = prefs.sites
+      .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.label)}</option>`)
+      .join('');
+  }
+  if (el.prefMinimal) el.prefMinimal.checked = Boolean(prefs.minimalMode);
+  if (el.prefCornerReveal) el.prefCornerReveal.checked = prefs.cornerReveal !== false;
+  if (el.prefCorner && prefs.revealCorner) el.prefCorner.value = prefs.revealCorner;
+  if (el.prefPrimarySite && prefs.primarySite) el.prefPrimarySite.value = prefs.primarySite;
+  if (el.prefSelection) el.prefSelection.checked = prefs.selectionMenu !== false;
+  if (el.prefPanelOnTop) el.prefPanelOnTop.checked = prefs.panelOnTop !== false;
+  if (el.prefAutoLaunch) el.prefAutoLaunch.checked = Boolean(prefs.autoLaunch);
+}
+
+async function loadPrefs() {
+  if (!bridge || !bridge.getPrefs) {
+    if (el.prefsCard) el.prefsCard.hidden = true;
+    return;
+  }
+  try {
+    const prefs = await bridge.getPrefs();
+    if (prefs) applyPrefsToDom(prefs);
+  } catch (_) {}
+}
+
+async function updatePref(key, value) {
+  if (!needBridge('修改设置') || !bridge.setPref) return;
+  try {
+    const res = await bridge.setPref(key, value);
+    if (res && res.prefs) applyPrefsToDom(res.prefs);
+    toast('设置已保存');
+  } catch (_) {
+    toast('设置保存失败');
+  }
+}
+
+function updatePanelStatus(open) {
+  el.statDot.classList.toggle('is-on', open);
+  el.statDot.classList.toggle('is-off', !open);
+  el.statStatus.textContent = open ? '对话面板已展开' : '对话面板已收起';
+}
+
+/* ---------------- 事件绑定 ---------------- */
+
+$$('.rail-btn[data-view]').forEach((btn) => {
+  btn.addEventListener('click', () => switchView(btn.dataset.view));
+});
+
+/* ---- 任务看板事件（全局待办三列） ---- */
+
+$('#btn-kanban-refresh').addEventListener('click', () => {
+  loadKanban(true);
+  toast('看板已刷新');
+});
+
+$('#btn-kanban-file').addEventListener('click', () => {
+  if (!needBridge('定位文件')) return;
+  bridge.kanbanOpenFile();
+});
+
+if (el.ktLinkToggle) {
+  el.ktLinkToggle.addEventListener('change', () => {
+    const checked = el.ktLinkToggle.checked;
+    if (el.ktProject) {
+      el.ktProject.hidden = !checked;
+      if (checked && !el.ktProject.value && el.ktProject.options.length > 0) {
+        el.ktProject.selectedIndex = 0;
+      }
+    }
+  });
+}
+
+el.kbQuickAdd.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const title = el.ktTitle.value.trim();
+  if (!title) return;
+  const now = new Date();
+  const when = `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`;
+  const status = el.ktStatus.value || 'todo';
+  const priority = el.ktPriority.value || 'normal';
+  const projectId =
+    el.ktLinkToggle && el.ktLinkToggle.checked && el.ktProject && el.ktProject.value
+      ? el.ktProject.value
+      : '';
+  const newTask = {
+    id: uid(),
+    title,
+    desc: el.ktDesc.value.trim(),
+    status,
+    projectId,
+    priority,
+    tag: status === 'doing' ? '进行中' : '待办',
+    tone: priority === 'high' ? 'warn' : '',
+    when,
+    createdAt: todayDay(),
+  };
+  kanbanData.tasks = [newTask, ...(kanbanData.tasks || [])];
+  el.ktTitle.value = '';
+  el.ktDesc.value = '';
+  if (el.ktLinkToggle) el.ktLinkToggle.checked = false;
+  if (el.ktProject) el.ktProject.hidden = true;
+  if (await saveKanban()) toast(projectId ? '已添加到任务看板（已联动项目）' : '已添加到任务看板');
+});
+
+el.kbFilterBar.addEventListener('click', (event) => {
+  const pill = event.target.closest('[data-kt-filter]');
+  if (!pill) return;
+  kanbanFilterProjectId = pill.dataset.ktFilter || 'ALL';
+  renderKanbanBoard();
+});
+
+el.kbBoardCols.addEventListener('click', async (event) => {
+  const jumpBtn = event.target.closest('[data-kt-jump-proj]');
+  if (jumpBtn) {
+    openKanbanProjectDetail(jumpBtn.dataset.ktJumpProj);
+    return;
+  }
+  const actBtn = event.target.closest('[data-kb-act]');
+  if (!actBtn) return;
+  const act = actBtn.dataset.kbAct;
+  const cardId = actBtn.dataset.kbCard;
+  const tasks = kanbanData.tasks || [];
+  const task = tasks.find((t) => t.id === cardId);
+  if (!task) return;
+
+  const colsOrder = ['todo', 'doing', 'done'];
+  if (act === 'del') {
+    kanbanData.tasks = tasks.filter((t) => t.id !== cardId);
+  } else if (act === 'toggle') {
+    task.status = task.status === 'done' ? 'todo' : 'done';
+    task.tag = task.status === 'done' ? '已完成' : '待办';
+  } else if (act === 'left' || act === 'right') {
+    const idx = colsOrder.indexOf(task.status);
+    const nextIdx = act === 'left' ? idx - 1 : idx + 1;
+    if (nextIdx < 0 || nextIdx >= colsOrder.length) return;
+    task.status = colsOrder[nextIdx];
+    task.tag = task.status === 'done' ? '已完成' : task.status === 'doing' ? '进行中' : '待办';
+  }
+  await saveKanban();
+});
+
+/* ---- 项目管理中心 & 详情资料事件 ---- */
+
+$('#btn-proj-file').addEventListener('click', () => {
+  if (!needBridge('定位文件')) return;
+  bridge.kanbanOpenFile();
+});
+
+$('#btn-proj-refresh').addEventListener('click', () => {
+  loadKanban(true);
+  toast('已同步最新项目与任务进度');
+});
+
+$('#btn-proj-new').addEventListener('click', () => {
+  el.projNewForm.hidden = !el.projNewForm.hidden;
+  if (!el.projNewForm.hidden) el.projNewCode.focus();
+});
+
+$('#btn-proj-new-cancel').addEventListener('click', () => {
+  el.projNewForm.hidden = true;
+  el.projNewForm.reset();
+});
+
+el.projNewForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const code = el.projNewCode.value.trim().toUpperCase() || `P${(kanbanData.projects || []).length + 1}`;
+  const name = el.projNewName.value.trim();
+  if (!name) return;
+  const proj = {
+    id: `${code}-${Date.now().toString(36)}`,
+    code,
+    name,
+    status: el.projNewStatus.value || '进行中',
+    progressMode: 'manual',
+    manualProgress: 0,
+    progress: 0,
+    stage: el.projNewStage.value.trim(),
+    nextStep: el.projNewNext.value.trim(),
+    blocker: el.projNewBlocker.value.trim(),
+    updatedAt: todayDay(),
+    subtasks: [],
+    reports: [],
+  };
+  kanbanData.projects = [...(kanbanData.projects || []), proj];
+  el.projNewForm.hidden = true;
+  el.projNewForm.reset();
+  if (await saveKanban()) toast(`已创建项目：${name}`);
+});
+
+el.projectList.addEventListener('click', (event) => {
+  const repChip = event.target.closest('[data-rep-open-direct]');
+  if (repChip) {
+    openReportTarget(repChip.dataset.repOpenDirect);
+    return;
+  }
+  const detailBtn = event.target.closest('[data-proj-detail]');
+  if (detailBtn) {
+    openKanbanProjectDetail(detailBtn.dataset.projDetail);
+  }
+});
+
+$('#btn-kp-back').addEventListener('click', () => switchView('projects'));
+
+$('#btn-kp-del-proj').addEventListener('click', async () => {
+  const proj = kanbanDetailProject();
+  if (!proj) return;
+  if (!window.confirm(`确定删除项目「${proj.name}」吗？任务看板中曾手动联动的任务将保留为普通任务。`)) return;
+  kanbanData.projects = (kanbanData.projects || []).filter((p) => p.id !== proj.id);
+  kanbanData.tasks = (kanbanData.tasks || []).map((t) =>
+    t.projectId === proj.id ? { ...t, projectId: '' } : t
+  );
+  if (kanbanFilterProjectId === proj.id) kanbanFilterProjectId = 'ALL';
+  activeProjectDetailId = null;
+  if (await saveKanban()) {
+    toast(`已删除项目：${proj.name}`);
+    switchView('projects');
+  }
+});
+
+el.kpStatus.addEventListener('change', async () => {
+  const proj = kanbanDetailProject();
+  if (!proj) return;
+  proj.status = el.kpStatus.value;
+  proj.updatedAt = todayDay();
+  if (await saveKanban()) toast('项目状态已更新');
+});
+
+el.kpProgMode.addEventListener('change', async () => {
+  const proj = kanbanDetailProject();
+  if (!proj) return;
+  proj.progressMode = el.kpProgMode.value === 'subtasks' ? 'subtasks' : 'manual';
+  if (proj.progressMode === 'manual') {
+    proj.manualProgress = computeProjectProgress(proj);
+  }
+  proj.updatedAt = todayDay();
+  if (await saveKanban()) {
+    toast(proj.progressMode === 'subtasks' ? '已切换为按本项目子任务自动计算' : '已切换为手动进度');
+  }
+});
+
+el.kpProgress.addEventListener('input', () => {
+  el.kpProgressVal.textContent = `${el.kpProgress.value}%`;
+});
+
+el.kpProgress.addEventListener('change', async () => {
+  const proj = kanbanDetailProject();
+  if (!proj) return;
+  proj.progressMode = 'manual';
+  proj.manualProgress = Number(el.kpProgress.value) || 0;
+  proj.progress = proj.manualProgress;
+  proj.updatedAt = todayDay();
+  if (await saveKanban()) toast(`已手动设为 ${proj.manualProgress}%`);
+});
+
+el.kpMetaForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const proj = kanbanDetailProject();
+  if (!proj) return;
+  proj.stage = el.kpStage.value.trim();
+  proj.nextStep = el.kpNext.value.trim();
+  proj.blocker = el.kpBlocker.value.trim();
+  proj.updatedAt = todayDay();
+  if (await saveKanban()) toast('推进信息已保存');
+});
+
+el.kpAddTaskForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const proj = kanbanDetailProject();
+  if (!proj) return;
+  const title = el.kpTaskTitle.value.trim();
+  if (!title) return;
+  const now = new Date();
+  const when = `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`;
+  const status = el.kpTaskStatus.value || 'todo';
+  proj.subtasks = [
+    {
+      id: uid(),
+      title,
+      desc: '',
+      status,
+      projectId: '',
+      priority: 'normal',
+      tag: status === 'doing' ? '进行中' : '待办',
+      tone: '',
+      when,
+      createdAt: todayDay(),
+    },
+    ...(Array.isArray(proj.subtasks) ? proj.subtasks : []),
+  ];
+  proj.updatedAt = todayDay();
+  el.kpTaskTitle.value = '';
+  if (await saveKanban()) toast('已添加项目子任务');
+});
+
+el.kpTasksList.addEventListener('click', async (event) => {
+  const btn = event.target.closest('[data-kp-task-act]');
+  if (!btn) return;
+  const proj = kanbanDetailProject();
+  if (!proj) return;
+  const act = btn.dataset.kpTaskAct;
+  const taskId = btn.dataset.kpTaskId;
+  const subtasks = Array.isArray(proj.subtasks) ? proj.subtasks : [];
+  const task = subtasks.find((t) => t.id === taskId);
+  if (!task) return;
+
+  if (act === 'toggle') {
+    task.status = task.status === 'done' ? 'todo' : 'done';
+    task.tag = task.status === 'done' ? '已完成' : '待办';
+  } else if (act === 'move') {
+    const target = btn.dataset.kpTarget || 'todo';
+    task.status = target;
+    task.tag = target === 'doing' ? '进行中' : '待办';
+  } else if (act === 'del') {
+    proj.subtasks = subtasks.filter((t) => t.id !== taskId);
+  }
+  proj.updatedAt = todayDay();
+  await saveKanban();
+});
+
+if (el.kpLinkedList) {
+  el.kpLinkedList.addEventListener('click', async (event) => {
+    const jump = event.target.closest('[data-kp-linked-jump]');
+    if (jump) {
+      kanbanFilterProjectId = jump.dataset.kpLinkedJump || 'ALL';
+      switchView('kanban');
+      return;
+    }
+    const toggleBtn = event.target.closest('[data-kp-linked-toggle]');
+    if (!toggleBtn) return;
+    const taskId = toggleBtn.dataset.kpLinkedToggle;
+    const task = (kanbanData.tasks || []).find((t) => t.id === taskId);
+    if (!task) return;
+    task.status = task.status === 'done' ? 'todo' : 'done';
+    task.tag = task.status === 'done' ? '已完成' : '待办';
+    await saveKanban();
+  });
+}
+
+$('#btn-kp-pick-report').addEventListener('click', () => pickAndAttachReport(kanbanDetailProject()));
+
+$('#btn-kp-add-link-toggle').addEventListener('click', () => {
+  el.kpReportForm.hidden = !el.kpReportForm.hidden;
+  if (!el.kpReportForm.hidden) el.kpRepTitle.focus();
+});
+$('#btn-kp-rep-cancel').addEventListener('click', () => {
+  el.kpReportForm.hidden = true;
+  el.kpReportForm.reset();
+});
+
+async function submitReportForm(project, formEl, titleEl, pathEl, noteEl) {
+  if (!project) return;
+  const title = titleEl.value.trim();
+  const targetPath = pathEl.value.trim();
+  const note = noteEl.value.trim();
+  if (!title || !targetPath) return;
+  const existing = Array.isArray(project.reports) ? project.reports : [];
+  project.reports = [
+    ...existing,
+    {
+      id: uid(),
+      title,
+      path: targetPath,
+      type: inferReportTypeClient(targetPath),
+      note,
+      updatedAt: todayDay(),
+    },
+  ];
+  project.updatedAt = todayDay();
+  formEl.hidden = true;
+  formEl.reset();
+  if (await saveKanban()) toast(`已添加资料：${title}`);
+}
+
+el.kpReportForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  submitReportForm(kanbanDetailProject(), el.kpReportForm, el.kpRepTitle, el.kpRepPath, el.kpRepNote);
+});
+
+async function handleReportListAction(event, project) {
+  const btn = event.target.closest('[data-rep-act]');
+  if (!btn || !project) return;
+  const act = btn.dataset.repAct;
+  const repId = btn.dataset.repId;
+  const rep = (project.reports || []).find((r) => r.id === repId);
+  if (!rep) return;
+
+  if (act === 'open') {
+    await openReportTarget(rep.path);
+  } else if (act === 'reveal') {
+    await revealReportTarget(rep.path);
+  } else if (act === 'del') {
+    project.reports = (project.reports || []).filter((r) => r.id !== repId);
+    project.updatedAt = todayDay();
+    if (await saveKanban()) toast(`已移除：${rep.title}`);
+  }
+}
+
+el.kpReportsList.addEventListener('click', (event) => handleReportListAction(event, kanbanDetailProject()));
+
+/* ---- 提醒 ---- */
+
+el.remTabs.addEventListener('click', (event) => {
+  const btn = event.target.closest('[data-rem-view]');
+  if (!btn) return;
+  remView = btn.dataset.remView;
+  el.remTabs.querySelectorAll('[data-rem-view]').forEach((item) => {
+    item.classList.toggle('is-on', item === btn);
+  });
+  renderReminderList(remData);
+});
+
+$('#btn-rem-refresh').addEventListener('click', () => {
+  loadReminders();
+  toast('已刷新');
+});
+
+$('#btn-rem-readall').addEventListener('click', async () => {
+  if (!bridge || !bridge.reminderReadAll) return;
+  await bridge.reminderReadAll();
+  await loadReminders();
+  toast('已全部标为已读');
+});
+
+$('#btn-rem-inbox').addEventListener('click', () => {
+  if (bridge && bridge.openReminderInbox) bridge.openReminderInbox();
+});
+
+el.remList.addEventListener('click', (event) => {
+  const doneBtn = event.target.closest('[data-rem-done]');
+  if (doneBtn) {
+    const id = doneBtn.dataset.remDone;
+    const current = remData && remData.items ? remData.items.find((it) => it.id === id) : null;
+    toggleReminderDone(id, !(current && current.done));
+    return;
+  }
+  const link = event.target.closest('[data-rem-url]');
+  if (link) {
+    event.preventDefault();
+    if (bridge && bridge.openExternal) bridge.openExternal(link.dataset.remUrl);
+  }
+});
+
+el.remRules.addEventListener('change', (event) => {
+  const input = event.target.closest('[data-rule-toggle]');
+  if (!input || !remData) return;
+  const rules = remData.rules.map((rule) =>
+    rule.id === input.dataset.ruleToggle ? { ...rule, enabled: input.checked } : rule
+  );
+  saveReminderRules(rules);
+});
+
+el.remRules.addEventListener('click', (event) => {
+  const del = event.target.closest('[data-rule-del]');
+  if (!del || !remData) return;
+  saveReminderRules(remData.rules.filter((rule) => rule.id !== del.dataset.ruleDel));
+});
+
+el.ruleForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!remData) return;
+  const name = el.ruleName.value.trim();
+  if (!name) return;
+  const rule = {
+    id: `rule-${Date.now().toString(36)}`,
+    name,
+    type: el.ruleType.value,
+    days: Number(el.ruleDays.value) || 0,
+    level: 'high',
+    keyword: el.ruleKeyword.value.trim(),
+    source: '',
+    enabled: true,
+  };
+  const ok = await saveReminderRules([...remData.rules, rule]);
+  if (ok) {
+    el.ruleName.value = '';
+    el.ruleKeyword.value = '';
+    toast('规则已加，规则改完立刻生效');
+  }
+});
+
+el.todoForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const text = el.todoInput.value.trim();
+  if (!text) return;
+  state.todos.unshift({ id: uid(), text, done: false });
+  el.todoInput.value = '';
+  save();
+  renderTodos();
+});
+
+let noteStateTimer = null;
+el.note.addEventListener('input', () => {
+  state.note = el.note.value;
+  el.noteState.textContent = '正在保存…';
+  save();
+  if (noteStateTimer) clearTimeout(noteStateTimer);
+  noteStateTimer = setTimeout(() => {
+    el.noteState.textContent = '已保存';
+    noteStateTimer = null;
+  }, 600);
+});
+
+el.linkForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const name = el.linkName.value.trim();
+  let url = el.linkUrl.value.trim();
+  if (!name || !url) return;
+  if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+  const palette = ['#2f6fed', '#0f9d76', '#d9822b', '#8b5cf6', '#dc4b45', '#0891b2'];
+  state.links.push({
+    id: uid(),
+    name,
+    url,
+    color: palette[state.links.length % palette.length],
+  });
+  el.linkName.value = '';
+  el.linkUrl.value = '';
+  save();
+  renderLinks();
+  toast(`已添加 ${name}`);
+});
+
+$$('#theme-seg [data-theme-set]').forEach((btn) => {
+  btn.addEventListener('click', () => applyTheme(btn.dataset.themeSet));
+});
+
+[
+  [el.prefMinimal, 'minimalMode', (node) => node.checked],
+  [el.prefCornerReveal, 'cornerReveal', (node) => node.checked],
+  [el.prefCorner, 'revealCorner', (node) => node.value],
+  [el.prefPrimarySite, 'primarySite', (node) => node.value],
+  [el.prefSelection, 'selectionMenu', (node) => node.checked],
+  [el.prefPanelOnTop, 'panelOnTop', (node) => node.checked],
+  [el.prefAutoLaunch, 'autoLaunch', (node) => node.checked],
+].forEach(([node, key, readVal]) => {
+  if (!node) return;
+  node.addEventListener('change', () => updatePref(key, readVal(node)));
+});
+
+$('#btn-reset').addEventListener('click', () => {
+  if (!window.confirm('清空待办、便签和自定义快捷方式？此操作不可撤销。')) return;
+  const theme = state.theme;
+  state = defaultState();
+  state.theme = theme;
+  save(true);
+  el.note.value = '';
+  renderAll();
+  applyTheme(theme);
+  toast('本地数据已清空');
+});
+
+$('#btn-chat').addEventListener('click', () => runProjectAction('open-chat'));
+$('#btn-min').addEventListener('click', () => bridge && bridge.minimize && bridge.minimize());
+$('#btn-close').addEventListener('click', () => bridge && bridge.close && bridge.close());
+
+/* 质量数据 —— 导入 */
+el.btnMesPick.addEventListener('click', async () => {
+  if (!needBridge('选择文件')) return;
+  el.btnMesPick.disabled = true;
+  el.btnMesPick.textContent = '解析中…';
+  try {
+    const result = await bridge.mesImport();
+    handleImportResult(result);
+  } catch (err) {
+    toast('导入失败');
+  } finally {
+    el.btnMesPick.disabled = false;
+    el.btnMesPick.textContent = '选择文件';
+  }
+});
+
+/* 拖拽：整个窗口都接受，落到 drop 区只是视觉提示 */
+let dragDepth = 0;
+document.addEventListener('dragenter', (event) => {
+  event.preventDefault();
+  dragDepth += 1;
+  if (isFileDrag(event)) el.mesDrop.classList.add('is-over');
+});
+document.addEventListener('dragover', (event) => {
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+});
+document.addEventListener('dragleave', (event) => {
+  event.preventDefault();
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) el.mesDrop.classList.remove('is-over');
+});
+document.addEventListener('drop', async (event) => {
+  event.preventDefault();
+  dragDepth = 0;
+  el.mesDrop.classList.remove('is-over');
+  const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+  if (!file) return;
+  if (!needBridge('导入文件')) return;
+
+  const filePath = bridge.pathForFile ? bridge.pathForFile(file) : '';
+  if (!filePath) {
+    toast('拿不到文件路径，请用「选择文件」');
+    return;
+  }
+  switchView('data');
+  try {
+    await importMesPath(filePath);
+  } catch (err) {
+    toast('导入失败');
+  }
+});
+
+function isFileDrag(event) {
+  const types = event.dataTransfer && event.dataTransfer.types;
+  return Boolean(types && Array.from(types).includes('Files'));
+}
+
+/* 项目详情 */
+$('#btn-back-projects').addEventListener('click', () => switchView('projects'));
+$('#btn-detail-refresh').addEventListener('click', () => {
+  loadProjectDetail(true);
+  toast('已刷新');
+});
+$('#btn-detail-chat').addEventListener('click', () => runProjectAction('open-chat'));
+
+/* 知识库 */
+el.kbInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') searchKb(el.kbInput.value.trim());
+});
+$('#btn-kb-search').addEventListener('click', () => searchKb(el.kbInput.value.trim()));
+
+/* ---- 账号与云同步事件 ---- */
+
+if (el.btnCloudPill) {
+  el.btnCloudPill.addEventListener('click', () => switchView('cloud'));
+}
+if (el.btnCloudQuickSync) {
+  el.btnCloudQuickSync.addEventListener('click', () => triggerCloudSync('both'));
+}
+if (el.btnCloudSyncNow) {
+  el.btnCloudSyncNow.addEventListener('click', () => triggerCloudSync('both'));
+}
+if (el.btnCloudPull) {
+  el.btnCloudPull.addEventListener('click', () => triggerCloudSync('pull'));
+}
+if (el.btnCloudPush) {
+  el.btnCloudPush.addEventListener('click', () => triggerCloudSync('push'));
+}
+if (el.btnCloudModeToggle) {
+  el.btnCloudModeToggle.addEventListener('click', async () => {
+    if (!needBridge('切换模式') || !bridge.cloudSetMode) return;
+    const nextMode = cloudState && cloudState.mode === 'online' ? 'offline' : 'online';
+    const res = await bridge.cloudSetMode(nextMode);
+    if (res && res.status) renderCloudStatus(res.status);
+    if (res && res.ok) {
+      toast(nextMode === 'online' ? '已切换为线上模式' : '已切换为离线模式');
+    } else {
+      toast((res && res.error) || '切换模式失败');
+    }
+  });
+}
+
+if (el.cloudSbForm) {
+  el.cloudSbForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!needBridge('保存 Supabase 配置') || !bridge.cloudSaveSupabase) return;
+    const res = await bridge.cloudSaveSupabase({
+      url: el.sbUrl.value.trim(),
+      anonKey: el.sbKey.value.trim(),
+    });
+    if (res && res.status) renderCloudStatus(res.status);
+    el.sbKey.value = '';
+    toast(res && res.ok ? 'Supabase 配置已加密保存' : (res && res.error) || '保存失败');
+  });
+}
+if (el.btnSbTest) {
+  el.btnSbTest.addEventListener('click', async () => {
+    if (!needBridge('测试连接') || !bridge.cloudTestSupabase) return;
+    const res = await bridge.cloudTestSupabase({
+      url: el.sbUrl.value.trim(),
+      anonKey: el.sbKey.value.trim(),
+    });
+    toast(res && res.ok ? res.message || 'Supabase 连接成功' : (res && res.error) || '连接失败');
+  });
+}
+if (el.btnSbCopySql) {
+  el.btnSbCopySql.addEventListener('click', async () => {
+    if (!needBridge('获取 SQL') || !bridge.cloudSql) return;
+    const res = await bridge.cloudSql();
+    if (!res || !res.ok || !res.sql) return;
+    try {
+      await navigator.clipboard.writeText(res.sql);
+      toast('已复制 Supabase 建表与 RLS SQL，请到 SQL Editor 执行');
+    } catch (_) {
+      toast('复制失败，请查看应用目录下 supabase-schema.sql');
+    }
+  });
+}
+
+if (el.cloudAuthTabs) {
+  el.cloudAuthTabs.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-auth-tab]');
+    if (!btn) return;
+    cloudAuthMode = btn.dataset.authTab === 'signup' ? 'signup' : 'signin';
+    el.cloudAuthTabs.querySelectorAll('[data-auth-tab]').forEach((item) => {
+      item.classList.toggle('is-on', item === btn);
+    });
+    if (el.authNameWrap) el.authNameWrap.hidden = cloudAuthMode !== 'signup';
+    if (el.btnAuthSubmit) {
+      el.btnAuthSubmit.textContent =
+        cloudAuthMode === 'signup' ? '注册账号' : '登录并进入线上模式';
+    }
+  });
+}
+if (el.cloudAuthForm) {
+  el.cloudAuthForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!needBridge('云端账号')) return;
+    const payload = {
+      email: el.authEmail.value.trim(),
+      password: el.authPassword.value,
+      displayName: el.authName ? el.authName.value.trim() : '',
+    };
+    const res =
+      cloudAuthMode === 'signup'
+        ? await bridge.cloudSignUp(payload)
+        : await bridge.cloudSignIn(payload);
+    if (res && res.status) renderCloudStatus(res.status);
+    if (res && res.ok) {
+      el.authPassword.value = '';
+      toast(res.message || (cloudAuthMode === 'signup' ? '注册成功' : '登录成功，已进入线上模式'));
+    } else {
+      toast((res && res.error) || '认证失败');
+    }
+  });
+}
+if (el.btnAuthSignout) {
+  el.btnAuthSignout.addEventListener('click', async () => {
+    if (!needBridge('退出账号') || !bridge.cloudSignOut) return;
+    const res = await bridge.cloudSignOut();
+    if (res && res.status) renderCloudStatus(res.status);
+    toast('已退出登录并切回离线模式');
+  });
+}
+
+if (el.davProviderGrid) {
+  el.davProviderGrid.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-dav-provider]');
+    if (!btn) return;
+    applyDavProviderUi(btn.dataset.davProvider, true);
+  });
+}
+if (el.davEnabled) {
+  el.davEnabled.addEventListener('change', async () => {
+    if (!needBridge('网盘开关') || !bridge.cloudSaveWebdav) return;
+    const res = await bridge.cloudSaveWebdav({ enabled: el.davEnabled.checked });
+    if (res && res.status) renderCloudStatus(res.status);
+    toast(el.davEnabled.checked ? '已开启网盘 WebDAV 同步' : '已关闭网盘 WebDAV 同步');
+  });
+}
+if (el.cloudDavForm) {
+  el.cloudDavForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!needBridge('保存网盘配置') || !bridge.cloudSaveWebdav) return;
+    const res = await bridge.cloudSaveWebdav({
+      enabled: el.davEnabled ? el.davEnabled.checked : true,
+      provider: selectedDavProvider,
+      url: el.davUrl.value.trim(),
+      username: el.davUser.value.trim(),
+      password: el.davPass.value,
+      remoteDir: el.davDir.value.trim() || '/隐藏式个人助手',
+    });
+    if (res && res.status) renderCloudStatus(res.status);
+    el.davPass.value = '';
+    toast(res && res.ok ? '网盘配置已加密保存' : (res && res.error) || '保存失败');
+  });
+}
+if (el.btnDavTest) {
+  el.btnDavTest.addEventListener('click', async () => {
+    if (!needBridge('测试网盘连接') || !bridge.cloudTestWebdav) return;
+    toast('正在测试网盘 WebDAV 连接…');
+    const res = await bridge.cloudTestWebdav({
+      url: el.davUrl.value.trim(),
+      username: el.davUser.value.trim(),
+      password: el.davPass.value,
+    });
+    toast(res && res.ok ? res.message || '网盘连接成功' : (res && res.error) || '连接失败');
+  });
+}
+
+if (el.cloudPrefsForm) {
+  el.cloudPrefsForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!needBridge('保存同步设置') || !bridge.cloudSavePrefs) return;
+    const res = await bridge.cloudSavePrefs({
+      scopes: {
+        kanban: el.syncScopeKanban ? el.syncScopeKanban.checked : true,
+        workbenchState: el.syncScopeState ? el.syncScopeState.checked : true,
+        kb: el.syncScopeKb ? el.syncScopeKb.checked : false,
+      },
+      e2eeEnabled: el.syncE2eeEnabled ? el.syncE2eeEnabled.checked : false,
+      e2eePassphrase: el.syncE2eePass ? el.syncE2eePass.value : '',
+      autoSync: {
+        onStartup: el.syncAutoStartup ? el.syncAutoStartup.checked : true,
+        onChange: el.syncAutoChange ? el.syncAutoChange.checked : true,
+        intervalMin: el.syncInterval ? Number(el.syncInterval.value) || 0 : 10,
+      },
+    });
+    if (res && res.status) renderCloudStatus(res.status);
+    if (el.syncE2eePass) el.syncE2eePass.value = '';
+    toast(res && res.ok ? '同步范围与加密策略已保存' : (res && res.error) || '保存失败');
+  });
+}
+if (el.btnCloudConflicts) {
+  el.btnCloudConflicts.addEventListener('click', () => {
+    if (needBridge('打开冲突备份目录') && bridge.cloudOpenConflicts) {
+      bridge.cloudOpenConflicts();
+    }
+  });
+}
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && bridge && bridge.close) bridge.close();
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') runProjectAction('open-chat');
+});
+
+/* ---------------- 启动 ---------------- */
+
+function boot() {
+  el.note.value = state.note;
+
+  applyTheme(state.theme);
+  renderFeatured();
+  renderProjects();
+  renderAll();
+  renderClock();
+  setInterval(renderClock, 1000);
+
+  // 看板：启动先拉一次，之后订阅主进程 kanban.json 外部改动推送
+  loadKanban(false);
+  if (bridge && bridge.onKanbanUpdate) {
+    bridge.onKanbanUpdate((snap) => {
+      if (!snap || !snap.ok || !Array.isArray(snap.projects)) return;
+      kanbanData = {
+        version: snap.version || 3,
+        updatedAt: snap.updatedAt || '',
+        projects: snap.projects,
+        tasks: Array.isArray(snap.tasks) ? snap.tasks : [],
+        archived: Array.isArray(snap.archived) ? snap.archived : [],
+      };
+      renderKanban();
+    });
+  }
+
+  // 提醒：启动先拉一次更新角标，之后订阅主进程实时推送（保留轮询兜底）
+  loadReminders();
+  if (remTimer) clearInterval(remTimer);
+  remTimer = setInterval(loadReminders, 60000);
+
+  if (bridge && bridge.onReminderUpdate) {
+    bridge.onReminderUpdate((data) => {
+      if (!data) return;
+      remData = data;
+      const active = document.querySelector('.view.is-active');
+      if (active && active.dataset.scene === 'reminder') renderReminder(data);
+      else updateReminderBadge(data.counts);
+    });
+  }
+
+  if (bridge && bridge.onPanelState) {
+    bridge.onPanelState((payload) => {
+      updatePanelStatus(Boolean(payload && payload.open));
+    });
+  }
+
+  loadPrefs();
+
+  // 初始化工作台待办/便签/快捷方式镜像文件，并接入云同步状态订阅
+  if (bridge && bridge.stateLoad) {
+    bridge
+      .stateLoad()
+      .then((res) => {
+        if (!res || !res.ok || !res.state) return;
+        const remoteTs = Date.parse(res.state.updatedAt || '') || 0;
+        const localTs = Date.parse(state.updatedAt || '') || 0;
+        if (remoteTs > localTs) {
+          applyIncomingWorkbenchState(res.state);
+        } else if (!remoteTs && bridge.stateSave) {
+          bridge.stateSave(state).catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }
+
+  loadCloudStatus();
+  if (bridge && bridge.onCloudUpdate) {
+    bridge.onCloudUpdate((payload) => {
+      if (!payload) return;
+      if (payload.status) renderCloudStatus(payload.status);
+      if (payload.reloadedKanban) loadKanban(false);
+      if (payload.reloadedState && bridge.stateLoad) {
+        bridge.stateLoad().then((res) => {
+          if (res && res.ok && res.state) applyIncomingWorkbenchState(res.state);
+        }).catch(() => {});
+      }
+      if (payload.reloadedKb && kbLoaded) {
+        searchKb(el.kbInput ? el.kbInput.value.trim() : '');
+      }
+    });
+  }
+
+  // 主进程回填项目版本 / 面板状态（拿不到就保持默认文案）
+  if (bridge && bridge.getInfo) {
+    bridge
+      .getInfo()
+      .then((info) => {
+        if (!info) return;
+        const project = PROJECTS[0];
+        if (info.appVersion) {
+          appVersion = info.appVersion;
+          project.version = `v${appVersion}`;
+        }
+        el.railVersion.textContent = appVersion ? `v${appVersion}` : '本地版';
+        el.aboutVersion.textContent = appVersion ? `v${appVersion}` : '本地版';
+        renderFeatured();
+        renderProjects();
+
+        if (info.projectRoot) {
+          el.detailSub.textContent = info.projectRoot;
+        }
+        if (info.kbRoot) {
+          el.kbRootLine.textContent = `扫 ${info.kbRoot} 里的 Markdown 与文本笔记。`;
+        }
+
+        updatePanelStatus(Boolean(info.panelVisible));
+      })
+      .catch(() => {
+        el.railVersion.textContent = '本地版';
+        el.statDot.classList.add('is-off');
+        el.statStatus.textContent = '独立模式';
+      });
+  } else {
+    el.railVersion.textContent = '本地版';
+    el.aboutVersion.textContent = '本地版';
+    el.statDot.classList.add('is-off');
+    el.statStatus.textContent = '独立模式';
+    el.kbRootLine.textContent = '这是浏览器里打开的预览，检索与导入需要在桌面版使用。';
+  }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', boot);
+} else {
+  boot();
+}

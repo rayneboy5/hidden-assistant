@@ -1,0 +1,34 @@
+# 依赖与构建产物
+node_modules/
+mobile/node_modules/
+mobile/android/
+dist/
+dist-android/
+release-assets/
+
+# 本机隐私、账号配置、运行数据与备份（严禁入库）
+.workbuddy/
+_backup_*/
+*.bak-*
+cloud-vault.json
+auth-vault.json
+kanban.json
+workbench-state.json
+mes-last.json
+sync-manifest.json
+conflicts/
+*.keystore
+*.jks
+.env
+.env.*
+
+# 过程产物与临时文件
+_shots/
+_tmp/
+*.log
+nul
+
+# 系统
+Thumbs.db
+desktop.ini
+.DS_Store

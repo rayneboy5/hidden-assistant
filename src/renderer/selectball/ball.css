@@ -1,0 +1,311 @@
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+/**
+ * 尺寸全部走变量，由主进程推来的直径驱动：
+ *   --ball  球体直径
+ *   --rim   银色描边厚度
+ *   --cx / --cy  球心在本窗口里的坐标（环形展开时球不一定在正中）
+ */
+:root {
+  --ball: 10px;
+  --rim: 1.2px;
+  --cx: 11px;
+  --cy: 11px;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------------- 3D 小黑球 ---------------- */
+
+.bead {
+  position: absolute;
+  left: var(--cx);
+  top: var(--cy);
+  width: var(--ball);
+  height: var(--ball);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  /* 落影跟着球走；窗口四周留了 6px 余量，影子不会被裁 */
+  filter: drop-shadow(0 1px 1.6px rgba(0, 0, 0, 0.55));
+}
+
+/* 银色描边：conic 渐变模拟金属环在光下的明暗滚动 */
+.bead .rim {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 205deg,
+    #fbfdff 0%,
+    #aeb8c6 8%,
+    #626b78 19%,
+    #e9eff7 32%,
+    #ffffff 41%,
+    #949eac 54%,
+    #525a66 65%,
+    #ccd5e0 77%,
+    #f7fafd 88%,
+    #9aa4b1 100%
+  );
+}
+
+/* 球体：径向渐变给出中间亮、边缘暗的球感，内阴影压出下半球的背光 */
+.bead .core {
+  position: absolute;
+  inset: var(--rim);
+  border-radius: 50%;
+  background:
+    radial-gradient(
+      circle at 33% 25%,
+      #b6bdc7 0%,
+      #6a717b 9%,
+      #34383f 26%,
+      #191b20 48%,
+      #0a0b0d 72%,
+      #000000 100%
+    );
+  box-shadow:
+    inset 0 calc(var(--ball) * -0.16) calc(var(--ball) * 0.26) rgba(0, 0, 0, 0.95),
+    inset 0 calc(var(--ball) * -0.02) calc(var(--ball) * 0.06) rgba(0, 0, 0, 0.6);
+}
+
+/* 高光：左上那一小块镜面反射，是「球」而不是「圆」的关键 */
+.bead .glint {
+  position: absolute;
+  left: 20%;
+  top: 13%;
+  width: 38%;
+  height: 30%;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 42% 38%,
+    rgba(255, 255, 255, 0.95) 0%,
+    rgba(255, 255, 255, 0.35) 46%,
+    rgba(255, 255, 255, 0) 76%
+  );
+  opacity: 0.85;
+}
+
+/* ---------------- 按住拖动：球体拉伸成环形 ---------------- */
+
+/**
+ * 用户原话：「按住拖动的时候，直接放大拉伸变成环形选区」。
+ * 所以不是「球旁边弹出个环」，而是球自己胀开成环：
+ *   球 → 拉伸到球窝尺寸（--hub-scale）并淡出，环形同步从球的尺度放大到位。
+ */
+.ring,
+.labels {
+  transform-origin: var(--cx) var(--cy);
+}
+
+body.opening .ring,
+body.opening .labels {
+  animation: ring-open 220ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+body.opening .bead {
+  animation: bead-stretch 220ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+@keyframes ring-open {
+  from {
+    transform: scale(var(--ring-from, 0.2));
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes bead-stretch {
+  0% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 1;
+  }
+  62% {
+    transform: translate(-50%, -50%) scale(var(--hub-scale, 3));
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(var(--hub-scale, 3));
+    opacity: 0;
+  }
+}
+
+/* 收起时反过来：环缩回球的大小 */
+body.closing .ring,
+body.closing .labels {
+  animation: ring-open 150ms cubic-bezier(0.4, 0, 1, 1) reverse both;
+}
+
+/* ---------------- 外观风格 ---------------- */
+
+/* halo：银灰中空环 —— 中间真的是空的，能看见壁纸 */
+body[data-style='halo'] .rim {
+  -webkit-mask: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0) 0 45%, #000 47%);
+  mask: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0) 0 45%, #000 47%);
+  filter: drop-shadow(0 0 2px rgba(176, 198, 226, 0.55));
+}
+
+body[data-style='halo'] .core {
+  inset: 0;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(255, 255, 255, 0.06) 0 43%,
+    rgba(255, 255, 255, 0) 45%
+  );
+  box-shadow: inset 0 0 0 0.6px rgba(255, 255, 255, 0.3);
+}
+
+body[data-style='halo'] .glint {
+  display: none;
+}
+
+/* glass：玻璃蓝，半透明冷色 */
+body[data-style='glass'] .rim {
+  background: conic-gradient(
+    from 200deg,
+    #ffffff 0%,
+    #c3e2ff 12%,
+    #7fb6ea 26%,
+    #eaf6ff 44%,
+    #a9d2f5 62%,
+    #6fa9dd 80%,
+    #ffffff 100%
+  );
+}
+
+body[data-style='glass'] .core {
+  background: radial-gradient(
+    circle at 34% 26%,
+    rgba(232, 246, 255, 0.94) 0%,
+    rgba(109, 178, 240, 0.62) 40%,
+    rgba(28, 78, 132, 0.6) 76%,
+    rgba(10, 32, 58, 0.74) 100%
+  );
+  box-shadow:
+    inset 0 -1px 2px rgba(255, 255, 255, 0.4),
+    inset 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+body[data-style='glass'] .glint {
+  opacity: 0.95;
+}
+
+/* amber：琥珀金，浅色壁纸上不刺眼 */
+body[data-style='amber'] .rim {
+  background: conic-gradient(
+    from 210deg,
+    #fff6dc 0%,
+    #e8c67a 11%,
+    #a8792c 24%,
+    #ffe9b0 42%,
+    #d9ae57 60%,
+    #8d6220 76%,
+    #fff3d6 100%
+  );
+}
+
+body[data-style='amber'] .core {
+  background: radial-gradient(
+    circle at 33% 25%,
+    #f0dcb2 0%,
+    #a8802f 17%,
+    #5e4114 45%,
+    #2a1c07 76%,
+    #140d03 100%
+  );
+  box-shadow: inset 0 calc(var(--ball) * -0.16) calc(var(--ball) * 0.26) rgba(0, 0, 0, 0.9);
+}
+
+/* mono：极简白点，最不抢眼 */
+body[data-style='mono'] .rim {
+  background: #ffffff;
+}
+
+body[data-style='mono'] .core {
+  inset: 1px;
+  background: radial-gradient(circle at 50% 42%, #3a4049 0%, #1a1d22 62%, #0c0e11 100%);
+  box-shadow: none;
+}
+
+body[data-style='mono'] .glint {
+  opacity: 0.4;
+}
+
+/* ---------------- 环形菜单 ---------------- */
+
+.ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+}
+
+.ring[hidden],
+.labels[hidden] { display: none; }
+
+.sector {
+  fill: url(#gPlate);
+  stroke: url(#gSilver);
+  stroke-width: 0.9;
+  transition: fill 90ms ease, stroke 90ms ease;
+}
+
+/* 外缘那圈提亮：一块块金属板的立体倒角 */
+.bevel {
+  fill: none;
+  stroke: rgba(233, 239, 247, 0.55);
+  stroke-width: 0.8;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.sector.active {
+  fill: url(#gPlateOn);
+  stroke: #ffffff;
+  stroke-width: 1.1;
+}
+
+.hub {
+  fill: url(#gHub);
+  stroke: rgba(214, 222, 234, 0.28);
+  stroke-width: 0.8;
+}
+
+.labels {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.sector-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  color: #dbe2ec;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+  transition: color 90ms ease, opacity 90ms ease;
+}
+
+.sector-label.active {
+  color: #ffffff;
+  text-shadow: 0 0 6px rgba(190, 214, 255, 0.85), 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.sector-label.idle { opacity: 0.42; }

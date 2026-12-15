@@ -1,0 +1,14 @@
+{
+  "appId": "com.saint.hiddenassistant",
+  "appName": "隐藏式个人助手",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "StatusBar": {
+      "overlaysWebView": false,
+      "style": "DEFAULT"
+    }
+  }
+}

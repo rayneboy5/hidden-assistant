@@ -1,0 +1,433 @@
+/* 外壳：同一份样式服务两种形态
+     body.mode-panel —— 悬浮球旁的 420×680 小对话（无边框，圆角由视图自身裁）
+     body.mode-main  —— 主窗口（系统标题栏隐藏，右上角是系统绘制的窗口按钮）
+
+   配色走 CSS 变量，由「网页实际主题」驱动（body.theme-dark）。
+   额头默认浅色：DeepSeek 网页是白底，深色横幅会像贴了块黑胶带，与内容割裂。 */
+
+:root {
+  --radius: 16px;
+  --card-bg: #ffffff;
+  --bar-bg: #ffffff;
+  --bar-fg: #1f2329;
+  --bar-sub: #949aa5;
+  --bar-line: rgba(0, 0, 0, 0.07);
+  --btn-fg: #52565e;
+  --btn-hover: rgba(0, 0, 0, 0.055);
+  --btn-active: rgba(0, 0, 0, 0.1);
+  --face-ring: rgba(0, 0, 0, 0.12);
+  --overlay-fg: #2b2f36;
+}
+
+body.theme-dark {
+  --card-bg: #17171c;
+  --bar-bg: #1c1c22;
+  --bar-fg: #e8e8ef;
+  --bar-sub: #7b7b8c;
+  --bar-line: rgba(255, 255, 255, 0.07);
+  --btn-fg: #a8a8ba;
+  --btn-hover: rgba(255, 255, 255, 0.09);
+  --btn-active: rgba(255, 255, 255, 0.15);
+  --face-ring: rgba(255, 255, 255, 0.18);
+  --overlay-fg: #d6d6e2;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+}
+
+/* 圆角有两层，且必须同值：
+     - 壳层 .card 的圆角负责「工具条」那 48px 的上圆角（DOM 自己画，天然抗锯齿）
+     - 网页视图的圆角由 View.setBorderRadius 在合成层裁（也是抗锯齿）
+   两者一致，视觉上才是「一个完整的圆角窗口」，而不是两块拼起来的。 */
+.card {
+  position: absolute;
+  inset: 0;
+  background: var(--card-bg);
+  border-radius: var(--radius);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- 角落拖出：从圆点胀开 ---------- */
+
+/* 展开时整张卡片被裁成一个圆，圆心就是屏幕上那个角。
+   --rv-r 由主进程按拖拽进度推过来（0 = 只剩一个点，maxRadius = 盖满整窗）。 */
+body.revealing .card {
+  clip-path: circle(var(--rv-r, 0px) at var(--rv-x, 0px) var(--rv-y, 0px));
+}
+
+/* 圆点本体：黑银球，和选区球同款；胀大时淡出，把位置让给卡片 */
+.reveal-orb {
+  position: fixed;
+  left: var(--rv-x, 0px);
+  top: var(--rv-y, 0px);
+  /* 尺寸单独给：跟着裁切半径一起长的话，进度到一半就是一张几百像素的黑饼 */
+  width: var(--rv-orb, 14px);
+  height: var(--rv-orb, 14px);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  pointer-events: none;
+  display: none;
+  background:
+    radial-gradient(circle at 33% 26%, #b6bdc7 0%, #6a717b 9%, #34383f 26%, #191b20 48%, #0a0b0d 72%, #000 100%);
+  box-shadow:
+    0 0 0 1.5px rgba(236, 242, 250, 0.85),
+    0 6px 18px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+}
+
+body.revealing .reveal-orb {
+  display: block;
+  /* 前 30% 就退场：再晚它就开始盖住已经长出来的卡片 */
+  opacity: var(--rv-orb-o, 1);
+}
+
+/* 展开期间网页视图是藏着的，卡片里会只有一条工具条 ——
+   补一层从角落散开的冷光，让「正在长出来」的那块不是一片死白 */
+body.revealing .stage::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle at var(--rv-x, 0px) var(--rv-y, 0px),
+    rgba(77, 107, 254, 0.13) 0%,
+    rgba(77, 107, 254, 0.05) 34%,
+    rgba(77, 107, 254, 0) 66%
+  );
+}
+
+/* ---------- 工具条 ---------- */
+
+.bar {
+  height: 48px;
+  flex: 0 0 48px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px 0 14px;
+  background: var(--bar-bg);
+  border-bottom: 1px solid var(--bar-line);
+  color: var(--bar-fg);
+}
+
+/* 工具条 = 标题栏：两种形态都能按住它拖动窗口。
+   小面板没有系统边框，拖这里就是它唯一的移动方式（用户原话：拖上边框也能移动小窗口）。
+   按钮必须显式 no-drag，否则按在按钮上会被当成拖窗口，click 根本不触发。 */
+.bar {
+  -webkit-app-region: drag;
+}
+
+.bar button {
+  -webkit-app-region: no-drag;
+}
+
+/* 主窗口：让出右上角系统按钮的位置 */
+body.mode-main .bar {
+  padding-right: 150px;
+}
+
+/* 主窗口右上角已有系统绘制的最小化/最大化/关闭，自绘的「收起」必须藏起来，
+   否则并排出现两个减号（截图验收时肉眼可见的重复按钮）。 */
+body.mode-main #btn-hide {
+  display: none;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 站点胶囊：圆点用当前 AI 的品牌色，一眼看出正在跟谁说话。
+   下拉不做自绘 —— 原生 WebContentsView 压在壳层之上，自绘菜单会被网页盖住，
+   所以点击交给主进程弹系统菜单（见 index.js 的 panel:pick-site）。 */
+.site-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 27px;
+  padding: 0 7px 0 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--bar-fg);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  cursor: pointer;
+  max-width: 160px;
+  -webkit-app-region: no-drag;
+  transition: background 120ms ease;
+}
+
+.site-btn:hover {
+  background: var(--btn-hover);
+}
+
+.site-btn:active {
+  background: var(--btn-active);
+}
+
+.site-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--site-accent, #4d6bfe);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.6), 0 0 7px var(--site-accent, #4d6bfe);
+}
+
+body.theme-dark .site-dot {
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.4), 0 0 7px var(--site-accent, #4d6bfe);
+}
+
+.site-caret {
+  opacity: 0.45;
+  flex: 0 0 auto;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #5b78ff;
+  box-shadow: 0 0 6px rgba(91, 120, 255, 0.85);
+  flex: 0 0 auto;
+  transition: background 200ms ease;
+}
+
+.dot.busy {
+  background: #ffb648;
+  box-shadow: 0 0 6px rgba(255, 182, 72, 0.85);
+  animation: pulse 1s ease-in-out infinite;
+}
+
+.dot.error {
+  background: #ff5d5d;
+  box-shadow: 0 0 6px rgba(255, 93, 93, 0.85);
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.name {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hint {
+  font-size: 11px;
+  color: var(--bar-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 160px;
+}
+
+body.mode-main .hint {
+  max-width: 320px;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--btn-fg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.icon-btn:hover {
+  background: var(--btn-hover);
+  color: var(--bar-fg);
+}
+
+/* [hidden] 的浏览器默认样式是 display:none，但上面 .icon-btn 的 display:flex
+   优先级更高，会把 hidden 属性顶掉。必须显式还原，否则「剪贴板按钮初始隐藏」失效。 */
+.icon-btn[hidden] {
+  display: none;
+}
+
+.icon-btn:active {
+  background: var(--btn-active);
+  transform: scale(0.94);
+}
+
+/* 主窗口里不需要「在主窗口打开」这个按钮 */
+body.mode-main #btn-main {
+  display: none;
+}
+
+/* ---------- 置顶按钮 ---------- */
+
+/* 置顶时点亮成品牌蓝：这是「有状态」的开关，不是一次性动作按钮。
+   紧挨着的一排图标里，只有它需要让人一眼看出当前是开还是关。 */
+.pin[aria-pressed='true'] {
+  color: #4d6bfe;
+  background: rgba(77, 107, 254, 0.12);
+}
+
+.pin[aria-pressed='true']:hover {
+  background: rgba(77, 107, 254, 0.22);
+  color: #3550e0;
+}
+
+/* ---------- 剪贴板按钮 ---------- */
+
+.clip {
+  position: relative;
+  color: var(--bar-sub);
+}
+
+/* 没检测到文字时按钮仍然在，只是变灰：可点，点了会明说「剪贴板里没有文本」。
+   以前是直接 hidden，用户会以为功能不存在 —— 反馈入口也一起没了。 */
+.clip.muted {
+  opacity: 0.42;
+}
+
+.clip.muted:hover {
+  opacity: 0.7;
+}
+
+/* 剪贴板有内容时才亮起：蓝底 + 轻微呼吸，提示「这里可以点」 */
+.clip.ready {
+  color: #4d6bfe;
+  background: rgba(77, 107, 254, 0.12);
+  animation: clipGlow 2.2s ease-in-out infinite;
+}
+
+.clip.ready:hover {
+  background: rgba(77, 107, 254, 0.2);
+  color: #3550e0;
+}
+
+.clip.ready.busy {
+  animation-duration: 0.8s;
+  opacity: 0.7;
+}
+
+@keyframes clipGlow {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(77, 107, 254, 0.32);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(77, 107, 254, 0);
+  }
+}
+
+/* 右上角小红点：内容已复制但还没被填入 */
+.clip-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #ff6b6b;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.clip.ready .clip-badge {
+  opacity: 1;
+}
+
+.clip.ready.busy .clip-badge {
+  opacity: 0;
+}
+
+/* ---------- 内容区 ---------- */
+/* 这块区域会被 WebContentsView 覆盖，仅承载浮层。
+   底色跟主题走，避免加载瞬间白闪 / 黑闪 */
+
+.stage {
+  position: relative;
+  flex: 1 1 auto;
+  background: var(--card-bg);
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--card-bg);
+  color: var(--overlay-fg);
+  z-index: 10;
+  padding: 24px;
+  text-align: center;
+}
+
+.overlay[hidden] {
+  display: none;
+}
+
+.overlay-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.overlay-desc {
+  font-size: 12px;
+  color: var(--bar-sub);
+  line-height: 1.6;
+  max-width: 280px;
+}
+
+.retry {
+  margin-top: 12px;
+  padding: 7px 18px;
+  border: 1px solid var(--bar-line);
+  border-radius: 8px;
+  background: var(--btn-hover);
+  color: var(--bar-fg);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.retry:hover {
+  background: var(--btn-active);
+}
+
+.retry[hidden] {
+  display: none;
+}

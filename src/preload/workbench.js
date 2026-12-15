@@ -1,0 +1,108 @@
+'use strict';
+
+/**
+ * 工作台窗口的 preload。
+ * 渲染层拿不到 Node，只能走这几条固定命令。
+ */
+
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+/** 拖拽进来的 File 对象只有在 preload 里才能换回真实路径 */
+function pathForFile(file) {
+  try {
+    if (webUtils && typeof webUtils.getPathForFile === 'function') {
+      return webUtils.getPathForFile(file) || '';
+    }
+  } catch (_) {
+    /* 老版本 Electron 没这个 API，返回空让上层降级成按钮选择 */
+  }
+  return '';
+}
+
+contextBridge.exposeInMainWorld('saintWorkbench', {
+  /** 项目版本、面板是否展开等只读信息 */
+  getInfo: () => ipcRenderer.invoke('workbench:info'),
+
+  /** 唤出悬浮球面板里的对话 */
+  openChat: () => ipcRenderer.send('workbench:open-chat'),
+
+  /** 在资源管理器里打开悬浮球项目目录 */
+  openProject: () => ipcRenderer.send('workbench:open-project'),
+
+  /** 用系统默认浏览器打开链接 */
+  openExternal: (url) => ipcRenderer.send('workbench:open-external', url),
+
+  /* ---- MES 缺陷数据 ---- */
+  mesImport: () => ipcRenderer.invoke('workbench:mes-import'),
+  mesFile: (filePath) => ipcRenderer.invoke('workbench:mes-file', filePath),
+  mesCache: () => ipcRenderer.invoke('workbench:mes-cache'),
+  pathForFile,
+
+  /* ---- 项目自检 ---- */
+  inspectProject: () => ipcRenderer.invoke('workbench:project-inspect'),
+  runScript: (name) => ipcRenderer.invoke('workbench:run-script', name),
+
+  /* ---- 本地知识库 ---- */
+  kbSearch: (query) => ipcRenderer.invoke('workbench:kb-search', query),
+  openPath: (target) => ipcRenderer.invoke('workbench:open-path', target),
+  revealPath: (target) => ipcRenderer.invoke('workbench:reveal-path', target),
+
+  /* ---- 提醒 ---- */
+  reminderList: (options) => ipcRenderer.invoke('workbench:reminder-list', options || {}),
+  reminderIngest: (payload) => ipcRenderer.invoke('workbench:reminder-ingest', payload),
+  reminderDone: (id, done) => ipcRenderer.invoke('workbench:reminder-done', { id, done }),
+  reminderReadAll: () => ipcRenderer.invoke('workbench:reminder-read-all'),
+  reminderSaveRules: (rules) => ipcRenderer.invoke('workbench:reminder-rules-save', rules),
+  reminderStatus: () => ipcRenderer.invoke('workbench:reminder-status'),
+  openReminderInbox: () => ipcRenderer.send('workbench:reminder-open-inbox'),
+
+  /* ---- 任务看板 ---- */
+  kanbanLoad: () => ipcRenderer.invoke('workbench:kanban-load'),
+  kanbanSave: (data) => ipcRenderer.invoke('workbench:kanban-save', data),
+  kanbanOpenFile: () => ipcRenderer.send('workbench:kanban-open-file'),
+  kanbanPickFile: () => ipcRenderer.invoke('workbench:kanban-pick-file'),
+  kanbanOpenReport: (target) => ipcRenderer.invoke('workbench:kanban-open-report', target),
+  kanbanRevealReport: (target) => ipcRenderer.invoke('workbench:kanban-reveal-report', target),
+
+  minimize: () => ipcRenderer.send('workbench:minimize'),
+  close: () => ipcRenderer.send('workbench:close'),
+
+  /** 悬浮球与手势偏好 */
+  getPrefs: () => ipcRenderer.invoke('workbench:prefs-get'),
+  setPref: (key, value) => ipcRenderer.invoke('workbench:prefs-set', { key, value }),
+
+  /** 面板开合状态变化：{ open } */
+  onPanelState: (callback) => {
+    ipcRenderer.on('workbench:panel-state', (_event, payload) => callback(payload || { open: false }));
+  },
+
+  /** 提醒数据实时推送 */
+  onReminderUpdate: (callback) => {
+    ipcRenderer.on('workbench:reminder-update', (_event, payload) => callback(payload));
+  },
+
+  /** 任务看板实时推送（外部改写 kanban.json 时触发） */
+  onKanbanUpdate: (callback) => {
+    ipcRenderer.on('workbench:kanban-update', (_event, payload) => callback(payload));
+  },
+
+  /* ---- 账号与云同步 ---- */
+  stateLoad: () => ipcRenderer.invoke('workbench:state-load'),
+  stateSave: (data) => ipcRenderer.invoke('workbench:state-save', data),
+  cloudStatus: () => ipcRenderer.invoke('workbench:cloud-status'),
+  cloudSql: () => ipcRenderer.invoke('workbench:cloud-sql'),
+  cloudSetMode: (mode) => ipcRenderer.invoke('workbench:cloud-set-mode', mode),
+  cloudSaveSupabase: (payload) => ipcRenderer.invoke('workbench:cloud-supabase-config', payload),
+  cloudTestSupabase: (payload) => ipcRenderer.invoke('workbench:cloud-supabase-test', payload),
+  cloudSignUp: (payload) => ipcRenderer.invoke('workbench:cloud-auth-signup', payload),
+  cloudSignIn: (payload) => ipcRenderer.invoke('workbench:cloud-auth-signin', payload),
+  cloudSignOut: () => ipcRenderer.invoke('workbench:cloud-auth-signout'),
+  cloudSaveWebdav: (payload) => ipcRenderer.invoke('workbench:cloud-webdav-config', payload),
+  cloudTestWebdav: (payload) => ipcRenderer.invoke('workbench:cloud-webdav-test', payload),
+  cloudSavePrefs: (payload) => ipcRenderer.invoke('workbench:cloud-prefs', payload),
+  cloudSyncNow: (payload) => ipcRenderer.invoke('workbench:cloud-sync', payload),
+  cloudOpenConflicts: () => ipcRenderer.send('workbench:cloud-open-conflicts'),
+  onCloudUpdate: (callback) => {
+    ipcRenderer.on('workbench:cloud-update', (_event, payload) => callback(payload));
+  },
+});

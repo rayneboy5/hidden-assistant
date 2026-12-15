@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline';" />
+  <title>隐藏式个人助手 选区球</title>
+  <link rel="stylesheet" href="ball.css" />
+</head>
+<body>
+  <!-- 环形菜单：几何全部由 ball.js 按当前直径重算，viewBox 直接等于像素尺寸 -->
+  <svg class="ring" id="ring" hidden aria-hidden="true"></svg>
+  <div class="labels" id="labels" hidden></div>
+
+  <!-- 3D 小黑球：银色描边（.rim）+ 球体（.core）+ 高光（.glint） -->
+  <div class="bead" id="ball">
+    <span class="rim"></span>
+    <span class="core"></span>
+    <span class="glint"></span>
+  </div>
+
+  <script src="ball.js"></script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>injector scene</title>
+  <style>
+    body { margin: 0; padding: 20px; font: 13px sans-serif; background: #fff; }
+    textarea { width: 420px; height: 180px; }
+    [contenteditable] { width: 420px; min-height: 120px; border: 1px solid #ccc; }
+    input { width: 260px; height: 32px; }
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+  <script>
+    // 每个场景只保留一个可编辑元素：注入器的目标选择按面积排序，
+    // 同屏多个元素会干扰判定，测的就不是想测的那条分支了。
+    window.setupScene = function (kind, existing) {
+      const stage = document.getElementById('stage');
+      stage.innerHTML = '';
+      let el;
+
+      if (kind === 'textarea') {
+        el = document.createElement('textarea');
+        el.value = existing || '';
+        el.placeholder = '给 DeepSeek 发送消息';
+      } else if (kind === 'input') {
+        el = document.createElement('input');
+        el.type = 'tel';
+        el.maxLength = 11;
+        el.value = existing || '';
+        el.placeholder = '请输入手机号';
+      } else if (kind === 'contenteditable') {
+        el = document.createElement('div');
+        el.contentEditable = 'true';
+        if (existing) el.textContent = existing;
+      }
+
+      stage.appendChild(el);
+      el.focus();
+      return { kind: kind, existing: existing };
+    };
+
+    window.readScene = function (kind) {
+      const el = document.querySelector('#stage textarea, #stage input, #stage [contenteditable]');
+      if (!el) return null;
+      return el.value !== undefined ? el.value : el.textContent;
+    };
+  </script>
+</body>
+</html>

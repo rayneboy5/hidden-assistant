@@ -1,0 +1,74 @@
+{
+  "name": "deepseek-floatball",
+  "version": "2.0.0",
+  "description": "隐藏式个人助手（集成 DeepSeek / 豆包 / 千问 与云同步个人工作台）",
+  "main": "src/main/index.js",
+  "author": {
+    "name": "saint"
+  },
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "node scripts/launch.js",
+    "test": "node test/state.test.js && node test/geometry.test.js && node test/selection.test.js && node test/shape.test.js && node test/edge.test.js && node test/clipboard.test.js && node test/sites.test.js && node test/reminder.test.js",
+    "test:inject": "node scripts/run.js scripts/test-injector.js",
+    "selftest": "node scripts/launch.js --selftest",
+    "icon": "node scripts/make-icon.js",
+    "icon:avatar": "node scripts/run.js scripts/make-avatar.js",
+    "build:win": "node scripts/build-win.js"
+  },
+  "dependencies": {
+    "node-gyp-build": "^4.8.4",
+    "uiohook-napi": "^1.5.5",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "electron": "^38.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.saint.deepseekfloatball",
+    "productName": "隐藏式个人助手",
+    "copyright": "Copyright © 2026 saint",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "supabase-schema.sql",
+      "assets/icon.png",
+      "assets/icon@2x.png",
+      "assets/app.png",
+      "assets/icon.ico",
+      "assets/avatar.png",
+      "assets/avatar-128.png",
+      "package.json",
+      "!**/*.map"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "HiddenAssistant-${version}-setup.${ext}",
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "隐藏式个人助手",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

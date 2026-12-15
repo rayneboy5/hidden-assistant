@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#2f6fed" />
+  <title>隐藏式个人助手</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icon.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body data-theme="light">
+  <div class="m-shell">
+    <!-- 顶部栏 -->
+    <header class="m-topbar">
+      <div class="m-brand">
+        <img class="m-brand-icon" src="./icon.png" alt="" />
+        <div class="m-brand-txt">
+          <strong>隐藏式个人助手</strong>
+          <span id="m-sub-title">任务看板</span>
+        </div>
+      </div>
+      <div class="m-top-actions">
+        <button class="m-pill" id="m-btn-mode-pill" type="button">
+          <i class="m-dot"></i>
+          <span id="m-pill-text">离线模式</span>
+        </button>
+        <button class="m-icon-btn" id="m-btn-top-sync" type="button" title="立即同步" aria-label="立即同步">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.4 8.5A5.6 5.6 0 0 0 5.3 6.7M4.6 11.5a5.6 5.6 0 0 0 10.1 1.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M13 8.8h2.9V5.9M7 11.2H4.1v2.9" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 主内容滚动区 -->
+    <main class="m-main">
+      <!-- 1. 任务看板 -->
+      <section class="m-view is-active" data-tab="kanban">
+        <div class="m-kpis" id="m-kb-kpis"></div>
+
+        <form class="m-card m-quick-form" id="m-kb-form">
+          <input id="m-kt-title" type="text" placeholder="添加个人工作任务…" maxlength="100" required />
+          <div class="m-quick-controls">
+            <select id="m-kt-status">
+              <option value="todo">待办</option>
+              <option value="doing">进行中</option>
+            </select>
+            <select id="m-kt-priority">
+              <option value="normal">普通</option>
+              <option value="high">高优</option>
+              <option value="low">低优</option>
+            </select>
+            <label class="m-link-toggle">
+              <input id="m-kt-link-toggle" type="checkbox" />
+              <span>联动项目</span>
+            </label>
+          </div>
+          <select id="m-kt-project" hidden></select>
+          <input id="m-kt-desc" type="text" placeholder="备注或卡点（选填）" maxlength="160" />
+          <button class="m-btn m-btn--primary m-btn--full" type="submit">添加到看板</button>
+        </form>
+
+        <div class="m-filter-row" id="m-kb-filters" hidden></div>
+
+        <div class="m-seg" id="m-kb-cols-seg">
+          <button class="is-on" data-kb-col="todo" type="button">待办 <em id="m-cnt-todo">0</em></button>
+          <button data-kb-col="doing" type="button">进行中 <em id="m-cnt-doing">0</em></button>
+          <button data-kb-col="done" type="button">已完成 <em id="m-cnt-done">0</em></button>
+        </div>
+
+        <div class="m-stack" id="m-kb-list"></div>
+      </section>
+
+      <!-- 2. 项目 -->
+      <section class="m-view" data-tab="projects">
+        <div class="m-row-head">
+          <div>
+            <h2>项目管理</h2>
+            <p class="m-muted">与任务看板独立管理；点击项目查看子任务与资料</p>
+          </div>
+          <button class="m-btn m-btn--primary" id="m-btn-new-proj" type="button">新建</button>
+        </div>
+
+        <form class="m-card m-form" id="m-proj-new-form" hidden>
+          <div class="m-form-2">
+            <input id="m-proj-code" type="text" placeholder="编号 P7" maxlength="16" required />
+            <select id="m-proj-status">
+              <option value="进行中">进行中</option>
+              <option value="洽谈">洽谈</option>
+              <option value="待验收">待验收</option>
+              <option value="已完成">已完成</option>
+            </select>
+          </div>
+          <input id="m-proj-name" type="text" placeholder="项目名称" maxlength="60" required />
+          <input id="m-proj-stage" type="text" placeholder="当前阶段" maxlength="140" />
+          <input id="m-proj-next" type="text" placeholder="下一步动作" maxlength="140" />
+          <div class="m-form-actions">
+            <button class="m-btn" id="m-btn-proj-cancel" type="button">取消</button>
+            <button class="m-btn m-btn--primary" type="submit">创建项目</button>
+          </div>
+        </form>
+
+        <div class="m-kpis" id="m-proj-kpis"></div>
+        <div class="m-stack" id="m-proj-list"></div>
+      </section>
+
+      <!-- 3. 工作台（AI + 待办 + 便签 + 快捷方式） -->
+      <section class="m-view" data-tab="home">
+        <div class="m-card">
+          <div class="m-card-head">
+            <h3>AI 网页直达</h3>
+            <span class="m-muted">手机浏览器打开</span>
+          </div>
+          <div class="m-ai-grid">
+            <button class="m-ai-chip" data-open-url="https://chat.deepseek.com" type="button">DeepSeek</button>
+            <button class="m-ai-chip" data-open-url="https://www.doubao.com" type="button">豆包</button>
+            <button class="m-ai-chip" data-open-url="https://tongyi.aliyun.com" type="button">千问</button>
+          </div>
+        </div>
+
+        <div class="m-card">
+          <div class="m-card-head">
+            <h3>随手待办</h3>
+            <span class="m-muted" id="m-todo-left">0 项未完成</span>
+          </div>
+          <form class="m-inline-form" id="m-todo-form">
+            <input id="m-todo-input" type="text" placeholder="记一件小事…" maxlength="120" required />
+            <button class="m-btn m-btn--primary" type="submit">加</button>
+          </form>
+          <div class="m-stack" id="m-todo-list"></div>
+        </div>
+
+        <div class="m-card">
+          <div class="m-card-head">
+            <h3>随手便签</h3>
+            <span class="m-muted" id="m-note-hint">自动保存</span>
+          </div>
+          <textarea id="m-note" class="m-note" placeholder="临时记录想法或备忘…"></textarea>
+        </div>
+
+        <div class="m-card">
+          <div class="m-card-head">
+            <h3>快捷方式</h3>
+            <span class="m-muted">与桌面端同步</span>
+          </div>
+          <form class="m-form" id="m-link-form">
+            <div class="m-form-2">
+              <input id="m-link-name" type="text" placeholder="名称" maxlength="24" required />
+              <input id="m-link-url" type="url" placeholder="https://..." required />
+            </div>
+            <button class="m-btn m-btn--primary" type="submit">添加快捷方式</button>
+          </form>
+          <div class="m-link-grid" id="m-link-grid"></div>
+        </div>
+      </section>
+
+      <!-- 4. 云同步与设置 -->
+      <section class="m-view" data-tab="cloud">
+        <div class="m-card m-cloud-status-card">
+          <div class="m-row-head">
+            <div>
+              <strong id="m-cloud-mode-label">离线模式</strong>
+              <p class="m-muted" id="m-cloud-mode-desc">仅在本机浏览器/应用存储；登录 Supabase 后可多端云同步。</p>
+            </div>
+            <button class="m-btn" id="m-btn-mode-switch" type="button">切换线上</button>
+          </div>
+          <div class="m-sync-btns">
+            <button class="m-btn m-btn--primary" id="m-btn-sync-both" type="button">立即同步</button>
+            <button class="m-btn" id="m-btn-sync-pull" type="button">拉取</button>
+            <button class="m-btn" id="m-btn-sync-push" type="button">推送</button>
+          </div>
+        </div>
+
+        <div class="m-card">
+          <div class="m-card-head">
+            <h3>Supabase 后端配置</h3>
+            <button class="m-link-btn" id="m-btn-copy-sql" type="button">复制建表 SQL</button>
+          </div>
+          <form class="m-form" id="m-sb-form">
+            <input id="m-sb-url" type="url" placeholder="https://xxxx.supabase.co" autocomplete="off" />
+            <input id="m-sb-key" type="password" placeholder="Anon Key（已保存可留空）" autocomplete="off" />
+            <div class="m-form-actions">
+              <button class="m-btn" id="m-btn-sb-test" type="button">测试连接</button>
+              <button class="m-btn m-btn--primary" type="submit">保存配置</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="m-card">
+          <div class="m-card-head">
+            <h3>云端账号</h3>
+            <span class="m-muted" id="m-auth-badge">未登录</span>
+          </div>
+          <div id="m-auth-out">
+            <div class="m-seg m-seg--2" id="m-auth-tabs">
+              <button class="is-on" data-m-auth="signin" type="button">登录</button>
+              <button data-m-auth="signup" type="button">注册</button>
+            </div>
+            <form class="m-form" id="m-auth-form">
+              <input id="m-auth-name" type="text" placeholder="昵称（选填）" maxlength="40" hidden />
+              <input id="m-auth-email" type="email" placeholder="邮箱" required />
+              <input id="m-auth-pass" type="password" placeholder="密码（至少 6 位）" minlength="6" required />
+              <button class="m-btn m-btn--primary m-btn--full" id="m-btn-auth-go" type="submit">登录并进入线上模式</button>
+            </form>
+          </div>
+          <div class="m-account-in" id="m-auth-in" hidden>
+            <div>
+              <strong id="m-user-name">—</strong>
+              <p class="m-muted" id="m-user-email">—</p>
+            </div>
+            <button class="m-btn m-btn--danger" id="m-btn-signout" type="button">退出</button>
+          </div>
+        </div>
+
+        <div class="m-card">
+          <div class="m-card-head">
+            <h3>端到端加密 & 外观</h3>
+            <label class="m-switch"><input id="m-e2ee-on" type="checkbox" /><span>加密</span></label>
+          </div>
+          <form class="m-form" id="m-e2ee-form">
+            <input id="m-e2ee-pass" type="password" placeholder="AES-256-GCM 口令（需与桌面端一致）" autocomplete="off" />
+            <div class="m-form-actions">
+              <button class="m-btn" id="m-btn-theme" type="button">切换深浅主题</button>
+              <button class="m-btn m-btn--primary" type="submit">保存加密口令</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="m-card">
+          <div class="m-card-head">
+            <h3>同步日志</h3>
+            <span class="m-muted" id="m-last-sync-at">—</span>
+          </div>
+          <div class="m-logs" id="m-logs"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 底部导航 -->
+    <nav class="m-tabbar" id="m-tabbar">
+      <button class="is-on" data-nav="kanban" type="button">
+        <svg viewBox="0 0 20 20"><rect x="3" y="4" width="3.8" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="8.1" y="4" width="3.8" height="8.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="13.2" y="4" width="3.8" height="10.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+        <span>看板</span>
+      </button>
+      <button data-nav="projects" type="button">
+        <svg viewBox="0 0 20 20"><path d="M3 6.2A1.7 1.7 0 0 1 4.7 4.5h3l1.6 1.9h6A1.7 1.7 0 0 1 17 8.1v6.2a1.7 1.7 0 0 1-1.7 1.7H4.7A1.7 1.7 0 0 1 3 14.3V6.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+        <span>项目</span>
+      </button>
+      <button data-nav="home" type="button">
+        <svg viewBox="0 0 20 20"><path d="M3 8.4 10 3l7 5.4V16a1 1 0 0 1-1 1h-4v-5H8v5H4a1 1 0 0 1-1-1V8.4Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+        <span>工作台</span>
+      </button>
+      <button data-nav="cloud" type="button">
+        <svg viewBox="0 0 20 20"><path d="M6.2 15.2h8.1a3.1 3.1 0 0 0 .3-6.2 4.5 4.5 0 0 0-8.6-1A3.4 3.4 0 0 0 6.2 15.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+        <span>云同步</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- 项目详情弹层 -->
+  <div class="m-modal" id="m-proj-modal" hidden>
+    <div class="m-modal-sheet">
+      <div class="m-modal-head">
+        <div>
+          <span class="m-badge" id="m-pd-code">—</span>
+          <strong id="m-pd-name">—</strong>
+        </div>
+        <button class="m-btn" id="m-pd-close" type="button">关闭</button>
+      </div>
+      <div class="m-modal-body">
+        <div class="m-form-2">
+          <select id="m-pd-status">
+            <option value="进行中">进行中</option>
+            <option value="洽谈">洽谈</option>
+            <option value="待验收">待验收</option>
+            <option value="已完成">已完成</option>
+          </select>
+          <select id="m-pd-mode">
+            <option value="manual">手动设定进度</option>
+            <option value="subtasks">按子任务算进度</option>
+          </select>
+        </div>
+        <div class="m-range-row">
+          <input id="m-pd-progress" type="range" min="0" max="100" step="5" />
+          <strong id="m-pd-prog-val">0%</strong>
+        </div>
+        <form class="m-form" id="m-pd-meta-form">
+          <input id="m-pd-stage" type="text" placeholder="当前阶段" maxlength="160" />
+          <input id="m-pd-next" type="text" placeholder="下一步动作" maxlength="160" />
+          <input id="m-pd-blocker" type="text" placeholder="卡点 / 阻塞" maxlength="160" />
+          <button class="m-btn m-btn--primary" type="submit">保存推进信息</button>
+        </form>
+
+        <div class="m-section-label">本项目子任务（独立管理，不入看板）</div>
+        <form class="m-inline-form" id="m-pd-subtask-form">
+          <input id="m-pd-subtask-title" type="text" placeholder="加一条子任务…" maxlength="90" required />
+          <button class="m-btn m-btn--primary" type="submit">添加</button>
+        </form>
+        <div class="m-stack" id="m-pd-subtasks"></div>
+
+        <div class="m-section-label">汇报资料（网页链接可直接在手机打开）</div>
+        <div class="m-stack" id="m-pd-reports"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="m-toast" id="m-toast"></div>
+  <script src="./app.js"></script>
+</body>
+</html>

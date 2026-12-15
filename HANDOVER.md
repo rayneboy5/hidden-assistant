@@ -1,0 +1,144 @@
+# 交接说明（HANDOVER）
+
+> 给接手的 agent 看。目标是让你在 10 分钟内能改代码、能验证、不踩已经踩过的坑。
+> 最后更新：2026-11-22 · 版本 **1.5.0**
+
+---
+
+## 1. 这是个什么东西
+
+一个 Electron 桌面壳：把 **DeepSeek / 豆包 / 千问** 三家网页版装进一个置顶悬浮窗口，外加选区取词、屏幕翻转等桌面小工具。
+
+**不是** API 套壳，**不是**官方客户端。没有后端、没有数据库、没有 API Key。
+所有能力都建立在「官方网页已经登录」之上——登录态、模型、历史记录全在网页里。这个前提决定了大部分设计取舍，改任何东西前先记住它。
+
+- 入口：`src/main/index.js`（`package.json` 的 `main`）
+- 产物：`dist/DeepSeekFloatball-1.5.0-setup.exe`（NSIS，免管理员）
+- 状态文件：`%APPDATA%/DeepSeek悬浮球/state.json`（不在仓库里）
+
+---
+
+## 2. 三条命令
+
+```bash
+npm ci                 # 装依赖（不要用 npm install，会动 lock）
+npm test               # 纯函数单测，秒级，改完必跑
+npm run selftest       # 端到端，会真的开窗口，约 2 分钟
+```
+
+打包（注意前置环境变量，见第 4 节）：
+
+```bash
+CODEBUDDY_SAFE_DELETE_ENABLED=0 npm run build:win
+```
+
+真机验证用 `scripts/` 下的探针，每个都是独立 Electron 进程，**不依赖主应用**：
+
+| 探针 | 验什么 |
+|---|---|
+| `scripts/probe-sites.js` | 三家站点能否在壳里加载（会出截图到 `_shots/`） |
+| `scripts/probe-auth.js` | 登录态备份/回填端到端（写入假 token，不碰真账号） |
+| `scripts/probe-reveal.js` | 角落圆点展开的六档进度 |
+| `scripts/probe-selectball.js` | 选区球五档外观 |
+
+跑法统一为 `node scripts/run.js scripts/<probe>.js`。
+
+---
+
+## 3. 代码地图
+
+```
+src/main/
+  index.js              主进程装配：IPC、快捷键、托盘回调、状态持久化。函数最多，改动最频繁
+  windows.js            窗口与 WebContentsView 的生命周期（球 / 面板 / 主窗 / 展开动画）★最复杂
+  workbench.js          工作台：面板左侧的悬浮入口 + 无边框工作台窗口（坐标跟随面板）
+  data.js               工作台的数据层：MES 缺陷表解析与统计 / 项目体检 / 本地知识库检索
+  reminder.js           工作台的提醒数据层：HTTP/收件箱接收、字段归一化、问题清单规则、每日汇总
+  sites.js              三家站点配置（域名白名单、分区名、品牌色）。加一家只改这里
+  state.js              状态读写与版本迁移（当前 STATE_VERSION = 6）
+  auth.js               登录态保管：localStorage 备份 + document-start 回填 + 退出刷盘
+  selection.js          全局选词取词（uiohook 钩鼠标）
+  selection-geometry.js 选区球的几何/外观/四角判定，纯函数，单测覆盖最厚
+  tray.js               托盘菜单（含站点切换、屏幕翻转）
+  screen-flip.js        屏幕 180° 翻转，PowerShell 调 ChangeDisplaySettingsEx
+  injector.js           往网页里填字（textarea / contenteditable 双路）
+  selftest.js           端到端断言集，55 条
+src/preload/
+  page.js               注入网页，document-start 回填 localStorage
+  panel.js              壳层与主进程的 IPC 桥
+  workbench.js          工作台窗口的 IPC 桥（对话 / 导入 MES / 项目体检 / 知识库 / 提醒 / 窗口控制）
+  sidebar.js            悬浮入口的 IPC 桥（一个动作 + 一个状态订阅）
+src/renderer/
+  panel/                工具条 + 加载遮罩 + 圆点展开动画
+  workbench/            Saint 的工作台（首页 / 提醒 / 质量数据 / 项目详情 / 知识库 / 快捷方式 / 设置）
+  sidebar/              面板左侧的竖向胶囊入口（54×108 透明窗）
+  selectball/           选区小球（五档外观 + 球→环形变）
+test/                   纯函数单测，94 条，无 Electron 依赖
+specs/001-deepseek-floatball/   spec / design / tasks 三件套（改需求先改这里）
+```
+
+---
+
+## 4. Windows 环境坑（都真实踩过，别重犯）
+
+1. **`ELECTRON_RUN_AS_NODE=1` 会毒死 electron**。WorkBuddy 等工具会把它预置进环境，Electron 会退化成 Node——表现是「进程 120ms 退出、exit code 0、什么都没做」，极难查。用 `child_process.spawn` 起 exe 前必须 `delete env.ELECTRON_RUN_AS_NODE`。
+2. **打包要 `CODEBUDDY_SAFE_DELETE_ENABLED=0`**。安全删除 shim 会劫持 Node 的 fs 删除 API，electron-builder 清理临时目录时被判成批量删除而失败。
+3. **写含中文的文件只用 Write/Edit 工具**。这个 shell 的 heredoc 按 GBK 落盘，`cat > f << EOF` 会写出乱码，甚至从文件头覆写。
+4. **Edit 工具偶发「报成功但没落盘」**，尤其含中文的行。改完立刻 grep 校验。
+5. **`.nsi` 是 UTF-8 BOM + CRLF**。改版本号要用二进制方式回写（`Buffer.from(s,'latin1')`），用 Edit 会丢 BOM/CRLF。
+6. **PowerShell 工具可能不回显 stdout**。要拿输出先落盘到 `$env:TEMP\*.txt`，再用 `cat` 读。
+7. **`/tmp` 在 Git Bash 下不可写**，临时文件放 `_tmp/`。
+8. **`fs.cpSync` 复制大目录会静默死掉**（2026-11-22 实装时踩到）。复制 325MB 的 Electron 运行时，进程中途退出、日志停在半句、`dist` 是空的，退出码还是 0 —— 在装文件安全钩子的环境里必现。`scripts/build-win.js` 已改用系统 `robocopy`（`copyDir()`），退出码 <8 视为成功。
+9. **手工组装打包不会自动带依赖**。`scripts/build-win.js` 现在会从 `package.json` 的 `dependencies` 递归收集传递依赖再复制。新增运行时依赖时不用改脚本，但**必须装在 `dependencies` 而不是 `devDependencies`**，否则不会进产物。漏包的典型症状：安装版能启动，一用某个功能才报 `Cannot find module`。
+10. **命令行起安装版要清 `ELECTRON_RUN_AS_NODE`**。否则 exe 被当 Node 跑，报 `bad option: --xxx`。`unset ELECTRON_RUN_AS_NODE` 后再执行。
+
+---
+
+## 5. 四条红线（动了会出事的）
+
+1. **分区名不能改。** `persist:deepseek` 是 v1.0 就写进安装包的，Chromium 的 Cookie/localStorage 全挂在目录名下。改名 = 所有老用户升级后集体掉登录。豆包、千问同理。
+2. **`auth-vault.json` 的文件名和键名不能改。** 它是登录态的兜底备份。
+3. **翻译/查询只填字，绝不自动发送。** 用户明确要求过：脚本替他点「发送」会被 DeepSeek 判定为自动化行为，有封号风险。`selectionToTranslate` 返回 `autoSend: false`，自测 AC-70 会断言这一点。
+4. **API Key / 账号密码不进仓库。** 这个项目本来就不该有；提 PR 前扫一遍。
+
+---
+
+## 6. 当前验证状态（2026-11-18 实测）
+
+| 项目 | 结果 |
+|---|---|
+| `npm test` | 94 passed |
+| 自测（源码 / win-unpacked / 安装目录） | 各 55 / 55 |
+| 三家站点加载 | 3/3（DeepSeek 4.3s / 豆包 3.1s / 千问 6.3s） |
+| 登录态备份回填 | 5/5 |
+| 屏幕翻转真机往返 | `0 → 2 → 0`，两次 `changed=1` |
+| 工作台悬浮入口（2026-11-22） | 侧栏 `x=1328` 贴住面板 `x=1392`（54+10 间隙）；点击开窗成功；面板收起后侧栏自动隐藏 |
+| 工作台三块数据（2026-11-22） | MES 样例表 51 行 → 跳标题行/合计行正确，列识别为「发生日期/缺陷类型/产品名称/不良数量/工单号/产线」；项目体检 `49 文件 / 14 408 行 / 3 模块`；知识库扫 9 篇，`工作台` 命中 2 篇 |
+| 工作台提醒板块（2026-11-23） | 脱机用例 16/16：归一化、增量合并、4 类规则、完成/已读、收件箱归档、坏 JSON 不中断；真机 HTTP 推 4 条 → 页面渲染 4 行，规则标签与「超期」红标正确 |
+
+**未验证 / 已知短板**（接手时别当成已完成）：
+
+- 豆包、千问**从未真实登录过**。登录态跨重启是否稳，需要人拿手机验证码登一次再重启验证。
+- 屏幕翻转只验证了 API 返回成功，**没人工确认观感**。
+- 三家**不能同时常驻**：切站点是销毁重建视图。原因是一家 DeepSeek 就 858MB，三份必然破 900MB 内存红线。代价是切过去要重载（3–6s），草稿会丢。
+- 「主力 AI」目前只影响选区文字的去向，**不影响启动时打开哪家**（启动打开的是上次用的那家）。这是个待定的产品决策。
+
+---
+
+## 7. 改东西的正确顺序
+
+1. 先改 `specs/001-deepseek-floatball/spec.md` 的 FR/AC，说清「什么算做完了」。
+2. 再改 `design.md`（必要时加 ADR，现有 ADR-01 ~ ADR-30）。
+3. 写代码，同时补 `test/` 的纯函数用例。
+4. `npm test` → `npm run selftest` → 需要看画面就跑探针。
+5. 升 `package.json` 与 `build/installer.nsi` 的版本号，`npm run build:win`。
+6. 三种形态各跑一次自测（源码 / win-unpacked / 安装后），全绿才算交付。
+
+---
+
+## 8. 还没做、但值得做的
+
+- 把项目纳入 git（当前**没有版本控制**，改坏了只能靠手抄回来）。
+- 「主力 AI = 启动默认」这个开关（一行的事，取决于产品判断）。
+- 切站点时保留草稿（现在销毁重建会丢）。
+- 三家同时预热的懒加载方案，把内存控制在 900MB 内。

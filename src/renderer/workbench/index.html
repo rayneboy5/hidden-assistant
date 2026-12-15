@@ -1,0 +1,923 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self';" />
+  <title>Saint 的工作台</title>
+  <link rel="stylesheet" href="workbench.css" />
+</head>
+<body data-theme="light">
+  <div class="app">
+
+    <!-- ── 左侧导航 ───────────────────────────────────────── -->
+    <aside class="rail">
+      <div class="rail-brand" title="Saint 的工作台">
+        <span class="brand-mark">S</span>
+        <span class="brand-text">Saint<em>的工作台</em></span>
+      </div>
+
+      <nav class="rail-nav" id="rail-nav">
+        <button class="rail-btn is-active" data-view="home">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8.4 10 3l7 5.4V16a1 1 0 0 1-1 1h-4v-5H8v5H4a1 1 0 0 1-1-1V8.4Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+          <span>工作台</span>
+        </button>
+        <button class="rail-btn" data-view="kanban">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4" width="3.8" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="8.1" y="4" width="3.8" height="8.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="13.2" y="4" width="3.8" height="10.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+          <span>任务看板</span>
+          <em class="rail-badge" id="rail-kanban-badge" hidden>0</em>
+        </button>
+        <button class="rail-btn" data-view="reminder">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.2a4.6 4.6 0 0 1 4.6 4.6v3l1.3 2.3H4.1l1.3-2.3v-3A4.6 4.6 0 0 1 10 3.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8.2 15.6a1.8 1.8 0 0 0 3.6 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span>提醒</span>
+          <em class="rail-badge" id="rail-reminder-badge" hidden>0</em>
+        </button>
+        <button class="rail-btn" data-view="data">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.4 15.4V9.6M8 15.4V5.2M12.6 15.4v-4M17.2 15.4V7.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M3 17h14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>质量数据</span>
+        </button>
+        <button class="rail-btn" data-view="projects">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6.2A1.7 1.7 0 0 1 4.7 4.5h3l1.6 1.9h6A1.7 1.7 0 0 1 17 8.1v6.2a1.7 1.7 0 0 1-1.7 1.7H4.7A1.7 1.7 0 0 1 3 14.3V6.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+          <span>项目</span>
+        </button>
+        <button class="rail-btn" data-view="kb">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4.2h5.2a1.8 1.8 0 0 1 1.8 1.8v10a1.4 1.4 0 0 0-1.4-1.4H4V4.2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M16 4.2h-5.2A1.8 1.8 0 0 0 9 6v10a1.4 1.4 0 0 1 1.4-1.4H16V4.2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+          <span>知识库</span>
+        </button>
+        <button class="rail-btn" data-view="tools">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.6h5M13 5.6h3M4 14.4h3M11 14.4h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="11" cy="5.6" r="1.9" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="14.4" r="1.9" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>快捷方式</span>
+        </button>
+        <button class="rail-btn" data-view="cloud">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6.2 15.2h8.1a3.1 3.1 0 0 0 .3-6.2 4.5 4.5 0 0 0-8.6-1A3.4 3.4 0 0 0 6.2 15.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+          <span>云同步</span>
+          <em class="rail-cloud-dot" id="rail-cloud-dot" title="当前模式"></em>
+        </button>
+      </nav>
+
+      <div class="rail-foot">
+        <button class="rail-btn rail-btn--ghost" data-view="settings">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>设置</span>
+        </button>
+        <div class="rail-version" id="rail-version">—</div>
+      </div>
+    </aside>
+
+    <!-- ── 右侧主区 ───────────────────────────────────────── -->
+    <main class="main">
+      <header class="titlebar">
+        <div class="crumbs"><span id="crumb">工作台</span></div>
+        <div class="titlebar-tools">
+          <button class="cloud-pill" id="btn-cloud-pill" type="button" title="点击进入账号与云同步设置">
+            <span class="cloud-pill-dot" id="cloud-pill-dot"></span>
+            <span id="cloud-pill-text">离线模式</span>
+          </button>
+          <button class="tb-btn" id="btn-cloud-quick-sync" type="button" title="立即同步一次">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.4 8.5A5.6 5.6 0 0 0 5.3 6.7M4.6 11.5a5.6 5.6 0 0 0 10.1 1.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M13 8.8h2.9V5.9M7 11.2H4.1v2.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>同步</span>
+          </button>
+          <button class="tb-btn" id="btn-chat" title="打开 AI 对话面板">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.4 6.1A2.1 2.1 0 0 1 5.5 4h9a2.1 2.1 0 0 1 2.1 2.1v5.2a2.1 2.1 0 0 1-2.1 2.1H8.7L5 16.2V13.4h-.5a1.1 1.1 0 0 1-1.1-1.1V6.1Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+            <span>对话</span>
+          </button>
+          <div class="win-actions">
+            <button class="win-btn" id="btn-min" title="最小化">
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6h7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+            </button>
+            <button class="win-btn win-btn--close" id="btn-close" title="关闭">
+              <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2l5.6 5.6M8.8 3.2 3.2 8.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div class="scroll" id="scroll">
+
+        <!-- 工作台 -->
+        <section class="view is-active" data-scene="home">
+          <div class="hero">
+            <div class="hero-main">
+              <p class="hero-eyebrow" id="hero-date">—</p>
+              <h1 class="hero-title"><span id="hero-greet">你好</span>，saint</h1>
+              <p class="hero-sub">今天要做什么？左边是你的项目，右边是手头的事。</p>
+            </div>
+            <div class="hero-clock">
+              <span class="clock-time" id="clock-time">00:00</span>
+              <span class="clock-date" id="clock-date">—</span>
+            </div>
+          </div>
+
+          <div class="stats" id="stats">
+            <div class="stat">
+              <span class="stat-num" id="stat-projects">1</span>
+              <span class="stat-label">项目</span>
+            </div>
+            <div class="stat">
+              <span class="stat-num" id="stat-todos">0</span>
+              <span class="stat-label">待办</span>
+            </div>
+            <div class="stat">
+              <span class="stat-num" id="stat-reminders">0</span>
+              <span class="stat-label">提醒</span>
+            </div>
+            <div class="stat">
+              <span class="stat-num" id="stat-links">0</span>
+              <span class="stat-label">快捷方式</span>
+            </div>
+            <div class="stat stat--wide">
+              <span class="stat-dot" id="stat-dot"></span>
+              <span class="stat-label" id="stat-status">正在连接…</span>
+            </div>
+          </div>
+
+          <div class="grid">
+            <article class="card card--project" id="featured-project"></article>
+
+            <article class="card card--todo">
+              <header class="card-head">
+                <h2>待办</h2>
+                <span class="card-hint" id="todo-left">0 项未完成</span>
+              </header>
+              <form class="todo-add" id="todo-form">
+                <input id="todo-input" type="text" placeholder="加一件事，回车确认" autocomplete="off" maxlength="120" />
+                <button type="submit" class="mini-btn" title="添加">
+                  <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2.8v8.4M2.8 7h8.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                </button>
+              </form>
+              <ul class="todo-list" id="todo-list"></ul>
+            </article>
+
+            <article class="card card--note">
+              <header class="card-head">
+                <h2>便签</h2>
+                <span class="card-hint" id="note-state">自动保存</span>
+              </header>
+              <textarea id="note" class="note" placeholder="随手记点什么…" spellcheck="false"></textarea>
+            </article>
+
+            <article class="card card--links">
+              <header class="card-head">
+                <h2>快捷方式</h2>
+                <span class="card-hint">点一下直达</span>
+              </header>
+              <div class="link-grid" id="link-grid"></div>
+            </article>
+          </div>
+        </section>
+
+        <!-- 任务看板（全局待办三列看板） -->
+        <section class="view" data-scene="kanban">
+          <div class="view-head view-head--row">
+            <div>
+              <h1>任务看板</h1>
+              <p>记录和管理你自己的日常工作事项；与「项目」默认独立，仅在新建任务时勾选「联动项目」才会关联对应项目。</p>
+            </div>
+            <div class="rem-actions">
+              <button class="ghost-btn" id="btn-kanban-file" type="button">定位数据文件</button>
+              <button class="primary-btn" id="btn-kanban-refresh" type="button">刷新</button>
+            </div>
+          </div>
+
+          <div class="kpis" id="kanban-kpis"></div>
+
+          <form class="card kt-quick-bar" id="kanban-quick-add">
+            <div class="kt-quick-row">
+              <input id="kt-title" type="text" placeholder="添加一条工作任务，回车提交…" maxlength="100" required />
+              <select id="kt-status" title="初始列">
+                <option value="todo">待办</option>
+                <option value="doing">进行中</option>
+              </select>
+              <select id="kt-priority" title="优先级">
+                <option value="normal">普通</option>
+                <option value="high">高优</option>
+                <option value="low">低优</option>
+              </select>
+              <label class="kt-link-toggle" title="勾选后可将该任务关联到指定项目">
+                <input id="kt-link-toggle" type="checkbox" />
+                <span>联动项目</span>
+              </label>
+              <select id="kt-project" title="选择联动项目" hidden></select>
+              <button class="primary-btn" type="submit">添加任务</button>
+            </div>
+            <input id="kt-desc" type="text" placeholder="补充备注、卡点或验收说明（选填）" maxlength="180" />
+          </form>
+
+          <div class="kt-filter-bar" id="kanban-filter-bar" hidden></div>
+
+          <div class="kbd-board" id="kanban-board-cols">
+            <div class="card kbd-col">
+              <header class="kbd-col-head">
+                <span class="kbd-dot kbd-dot--todo"></span>
+                <strong>待办</strong>
+                <em class="kbd-cnt" id="kbd-cnt-todo">0</em>
+              </header>
+              <div class="kbd-cards" id="kbd-col-todo"></div>
+            </div>
+
+            <div class="card kbd-col">
+              <header class="kbd-col-head">
+                <span class="kbd-dot kbd-dot--doing"></span>
+                <strong>进行中</strong>
+                <em class="kbd-cnt" id="kbd-cnt-doing">0</em>
+              </header>
+              <div class="kbd-cards" id="kbd-col-doing"></div>
+            </div>
+
+            <div class="card kbd-col">
+              <header class="kbd-col-head">
+                <span class="kbd-dot kbd-dot--done"></span>
+                <strong>已完成</strong>
+                <em class="kbd-cnt" id="kbd-cnt-done">0</em>
+              </header>
+              <div class="kbd-cards" id="kbd-col-done"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 提醒 -->
+        <section class="view" data-scene="reminder">
+          <div class="view-head view-head--row">
+            <div>
+              <h1>提醒</h1>
+              <p>定时任务推来的系统提醒，加上问题清单里需要管理的项。每天 08:30 汇总一次，有新提醒会弹系统通知。</p>
+            </div>
+            <div class="rem-actions">
+              <button class="ghost-btn" id="btn-rem-inbox" type="button">打开收件箱</button>
+              <button class="ghost-btn" id="btn-rem-readall" type="button">全部已读</button>
+              <button class="primary-btn" id="btn-rem-refresh" type="button">刷新</button>
+            </div>
+          </div>
+
+          <div class="rem-status" id="rem-status"></div>
+          <div class="kpis" id="rem-kpis"></div>
+
+          <div class="rem-tabs" id="rem-tabs">
+            <button class="rem-tab is-on" data-rem-view="all" type="button">待处理</button>
+            <button class="rem-tab" data-rem-view="manage" type="button">需管理</button>
+            <button class="rem-tab" data-rem-view="high" type="button">高优先级</button>
+            <button class="rem-tab" data-rem-view="done" type="button">已完成</button>
+          </div>
+
+          <div class="grid-2 grid-2--rem">
+            <article class="card card--rem-list">
+              <header class="card-head">
+                <h2>提醒清单</h2>
+                <span class="card-hint" id="rem-count">—</span>
+              </header>
+              <div class="rem-list" id="rem-list"></div>
+            </article>
+
+            <div class="rem-side">
+              <article class="card">
+                <header class="card-head">
+                  <h2>问题清单规则</h2>
+                  <span class="card-hint">命中即进「需管理」</span>
+                </header>
+                <div class="rule-list" id="rem-rules"></div>
+                <form class="rule-form" id="rule-form">
+                  <div class="rule-form__row">
+                    <input id="rule-name" type="text" placeholder="规则名，如「超期 3 天」" maxlength="24" required />
+                    <select id="rule-type">
+                      <option value="overdue">超期未关闭</option>
+                      <option value="stale">挂起超过 N 天</option>
+                      <option value="severity">高优先级未处理</option>
+                      <option value="keyword">标题含关键词</option>
+                    </select>
+                  </div>
+                  <div class="rule-form__row">
+                    <input id="rule-days" type="number" min="0" max="365" value="3" title="天数" />
+                    <input id="rule-keyword" type="text" placeholder="关键词（选关键词类型时填）" maxlength="30" />
+                    <button class="primary-btn" type="submit">加规则</button>
+                  </div>
+                </form>
+              </article>
+
+              <article class="card">
+                <header class="card-head">
+                  <h2>接收入口</h2>
+                  <span class="card-hint">给你的定时任务用</span>
+                </header>
+                <div class="rem-intake" id="rem-intake"></div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- 质量数据 -->
+        <section class="view" data-scene="data">
+          <div class="view-head">
+            <h1>质量数据</h1>
+            <p>把 MES 导出的缺陷记录拖进来，自动汇总趋势和排行。文件只在这台电脑上解析。</p>
+          </div>
+
+          <div class="drop-zone" id="mes-drop">
+            <div class="drop-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.6 8.4M12 4l4.4 4.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 15v3.4A1.6 1.6 0 0 0 5.6 20h12.8A1.6 1.6 0 0 0 20 18.4V15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            </div>
+            <div class="drop-main">
+              <strong>拖入缺陷记录表</strong>
+              <span>支持 .xlsx / .xls / .csv，表头自动识别</span>
+            </div>
+            <button class="primary-btn" id="btn-mes-pick" type="button">选择文件</button>
+          </div>
+
+          <div class="mes-meta" id="mes-meta" hidden></div>
+
+          <div id="mes-report" hidden>
+            <div class="kpis" id="mes-kpis"></div>
+            <div class="grid-2">
+              <article class="card card--chart">
+                <header class="card-head">
+                  <h2 id="trend-title">缺陷趋势</h2>
+                  <span class="card-hint" id="trend-hint"></span>
+                </header>
+                <div class="chart" id="mes-trend"></div>
+              </article>
+              <article class="card">
+                <header class="card-head">
+                  <h2>缺陷类型 Top</h2>
+                  <span class="card-hint">按记录数</span>
+                </header>
+                <div class="bars" id="mes-defects"></div>
+              </article>
+              <article class="card">
+                <header class="card-head">
+                  <h2>产品分布</h2>
+                  <span class="card-hint">按记录数</span>
+                </header>
+                <div class="bars" id="mes-products"></div>
+              </article>
+              <article class="card card--table">
+                <header class="card-head">
+                  <h2>明细</h2>
+                  <span class="card-hint" id="mes-sample-hint"></span>
+                </header>
+                <div class="table-wrap"><table class="data-table" id="mes-table"></table></div>
+              </article>
+            </div>
+          </div>
+
+          <div class="card empty-card" id="mes-empty">
+            <p class="empty">还没有数据。导入一次 MES 导出文件，这里会记住上次结果。</p>
+          </div>
+        </section>
+
+        <!-- 项目（项目管理中心） -->
+        <section class="view" data-scene="projects">
+          <div class="view-head view-head--row">
+            <div>
+              <h1>项目</h1>
+              <p>管理全部项目进展、项目子任务与附带汇报资料（与「任务看板」独立，互不干扰）。</p>
+            </div>
+            <div class="rem-actions">
+              <button class="ghost-btn" id="btn-proj-file" type="button">定位数据文件</button>
+              <button class="ghost-btn" id="btn-proj-refresh" type="button">刷新</button>
+              <button class="primary-btn" id="btn-proj-new" type="button">新建项目</button>
+            </div>
+          </div>
+
+          <form class="card kb-new-form" id="proj-new-form" hidden>
+            <header class="card-head">
+              <h2>新建管理项目</h2>
+              <span class="card-hint">独立管理项目进展与资料，不会自动写入「任务看板」</span>
+            </header>
+            <div class="kb-form-grid kb-form-grid--proj">
+              <input id="proj-new-code" type="text" placeholder="编号（如 P7）" maxlength="16" required />
+              <input id="proj-new-name" type="text" placeholder="项目名称" maxlength="60" required />
+              <select id="proj-new-status">
+                <option value="进行中">进行中</option>
+                <option value="洽谈">洽谈</option>
+                <option value="待验收">待验收</option>
+                <option value="已完成">已完成</option>
+              </select>
+            </div>
+            <div class="kb-form-stack">
+              <input id="proj-new-stage" type="text" placeholder="当前阶段（一句话描述）" maxlength="140" />
+              <input id="proj-new-next" type="text" placeholder="下一步动作" maxlength="140" />
+              <input id="proj-new-blocker" type="text" placeholder="卡点 / 阻塞项（选填）" maxlength="140" />
+            </div>
+            <div class="kb-form-actions">
+              <button class="ghost-btn" id="btn-proj-new-cancel" type="button">取消</button>
+              <button class="primary-btn" type="submit">创建项目</button>
+            </div>
+          </form>
+
+          <div class="kpis" id="proj-kpis"></div>
+          <div class="project-list" id="project-list"></div>
+
+          <details class="card kb-arch-box" id="proj-archived-wrap">
+            <summary class="kb-arch-summary">
+              <span>已归档 / 明确不迁移重启 / 转日常待办清单</span>
+              <span class="card-hint" id="proj-archived-count">0 项</span>
+            </summary>
+            <div class="table-wrap kb-arch-table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>编号</th><th>原项目 / 任务</th><th>处置</th><th>说明</th></tr>
+                </thead>
+                <tbody id="proj-archived-body"></tbody>
+              </table>
+            </div>
+          </details>
+        </section>
+
+        <!-- 项目详情与汇报资料 -->
+        <section class="view" data-scene="kanban-project-detail">
+          <div class="detail-head">
+            <button class="back-btn" id="btn-kp-back" type="button">
+              <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M8.6 3 4.6 7l4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              项目
+            </button>
+            <div class="detail-title">
+              <h1 class="kbd-title-line"><span class="kb-code-badge" id="kp-code">—</span><span id="kp-name">—</span></h1>
+              <div class="kbd-controls">
+                <select class="setting-select kbd-select" id="kp-status" title="项目状态">
+                  <option value="进行中">进行中</option>
+                  <option value="洽谈">洽谈</option>
+                  <option value="待验收">待验收</option>
+                  <option value="已完成">已完成</option>
+                </select>
+                <select class="setting-select kbd-select" id="kp-prog-mode" title="进度计算方式">
+                  <option value="manual">手动设定进度</option>
+                  <option value="subtasks">按本项目子任务算进度</option>
+                </select>
+                <label class="kbd-range-wrap" title="拖动调整手动进度">
+                  <input id="kp-progress" type="range" min="0" max="100" step="5" />
+                  <span class="kbd-range-val" id="kp-progress-val">0%</span>
+                </label>
+                <span class="kp-prog-hint" id="kp-prog-hint"></span>
+              </div>
+            </div>
+            <div class="detail-actions">
+              <button class="ghost-btn ghost-btn--danger" id="btn-kp-del-proj" type="button">删除项目</button>
+            </div>
+          </div>
+
+          <div class="kpis" id="kp-kpis"></div>
+
+          <div class="grid-2">
+            <article class="card">
+              <header class="card-head">
+                <h2>项目推进与子任务</h2>
+                <span class="card-hint">仅属本项目，不写入任务看板</span>
+              </header>
+              <form class="kp-meta-form" id="kp-meta-form">
+                <label><span>当前阶段</span><input id="kp-stage" type="text" maxlength="160" /></label>
+                <label><span>下一步</span><input id="kp-next" type="text" maxlength="160" /></label>
+                <label><span>卡点</span><input id="kp-blocker" type="text" maxlength="160" /></label>
+                <div class="kbd-meta-foot">
+                  <button class="primary-btn" type="submit">保存推进信息</button>
+                </div>
+              </form>
+
+              <div class="kp-task-mini-list">
+                <div class="kp-task-mini-head">本项目子任务（独立管理，不进入「任务看板」）</div>
+                <form class="kp-add-task-form" id="kp-add-task-form">
+                  <input id="kp-task-title" type="text" placeholder="给本项目加一条子任务…" maxlength="90" required />
+                  <select id="kp-task-status">
+                    <option value="todo">待办</option>
+                    <option value="doing">进行中</option>
+                  </select>
+                  <button class="primary-btn" type="submit">添加子任务</button>
+                </form>
+                <div class="kp-tasks-stack" id="kp-tasks-list"></div>
+                <div class="kp-linked-wrap" id="kp-linked-wrap" hidden>
+                  <div class="kp-task-mini-head">任务看板中手动联动的任务</div>
+                  <div class="kp-tasks-stack" id="kp-linked-list"></div>
+                </div>
+              </div>
+            </article>
+
+            <article class="card">
+              <header class="card-head">
+                <h2>附带汇报资料</h2>
+                <div class="rem-actions">
+                  <button class="ghost-btn" id="btn-kp-add-link-toggle" type="button">添加链接/路径</button>
+                  <button class="primary-btn" id="btn-kp-pick-report" type="button">选择本地文件</button>
+                </div>
+              </header>
+              <form class="kp-report-form" id="kp-report-form" hidden>
+                <input id="kp-rep-title" type="text" placeholder="资料名称（如：月度汇报PPT）" maxlength="80" required />
+                <input id="kp-rep-path" type="text" placeholder="本地完整路径或 https:// 链接" maxlength="320" required />
+                <input id="kp-rep-note" type="text" placeholder="备注说明（选填）" maxlength="120" />
+                <div class="kb-form-actions">
+                  <button class="ghost-btn" id="btn-kp-rep-cancel" type="button">取消</button>
+                  <button class="primary-btn" type="submit">添加资料</button>
+                </div>
+              </form>
+              <div class="kp-rep-list" id="kp-reports-list"></div>
+            </article>
+          </div>
+        </section>
+
+        <!-- 项目详情 -->
+        <section class="view" data-scene="project-detail">
+          <div class="detail-head">
+            <button class="back-btn" id="btn-back-projects" type="button">
+              <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M8.6 3 4.6 7l4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              项目
+            </button>
+            <div class="detail-title">
+              <h1 id="detail-name">—</h1>
+              <p id="detail-sub">正在读取…</p>
+            </div>
+            <div class="detail-actions">
+              <button class="ghost-btn" id="btn-detail-refresh" type="button">刷新</button>
+              <button class="primary-btn" id="btn-detail-chat" type="button">打开对话</button>
+            </div>
+          </div>
+
+          <div class="kpis" id="detail-kpis"></div>
+
+          <div class="grid-2">
+            <article class="card">
+              <header class="card-head"><h2>模块构成</h2><span class="card-hint">按目录统计</span></header>
+              <div class="bars" id="detail-modules"></div>
+              <div class="ext-row" id="detail-ext"></div>
+              <div class="ext-row ext-row--scripts" id="detail-scripts"></div>
+            </article>
+
+            <article class="card">
+              <header class="card-head"><h2>最近改动</h2><span class="card-hint">按修改时间</span></header>
+              <ul class="file-list" id="detail-recent"></ul>
+            </article>
+
+            <article class="card">
+              <header class="card-head"><h2>改动记录</h2><span class="card-hint" id="detail-log-hint"></span></header>
+              <div class="timeline" id="detail-changelog"></div>
+            </article>
+
+            <article class="card">
+              <header class="card-head"><h2>维护</h2><span class="card-hint">只跑白名单命令</span></header>
+              <div class="op-list" id="detail-ops"></div>
+              <pre class="console" id="detail-console" hidden></pre>
+            </article>
+          </div>
+        </section>
+
+        <!-- 知识库 -->
+        <section class="view" data-scene="kb">
+          <div class="view-head">
+            <h1>知识库</h1>
+            <p id="kb-root-line">扫工作区里的 Markdown 与文本笔记，包括记忆和交接文档。</p>
+          </div>
+
+          <div class="kb-search">
+            <input id="kb-input" type="search" placeholder="搜标题或正文，回车检索。留空看最近改动。" autocomplete="off" maxlength="60" />
+            <button class="primary-btn" id="btn-kb-search" type="button">检索</button>
+          </div>
+
+          <div class="kb-meta" id="kb-meta"></div>
+          <div class="kb-list" id="kb-list"></div>
+        </section>
+
+        <!-- 快捷方式 -->
+        <section class="view" data-scene="tools">
+          <div class="view-head">
+            <h1>快捷方式</h1>
+            <p>常用的网页和本地入口，用系统浏览器打开。</p>
+          </div>
+          <div class="card card--form">
+            <form class="link-form" id="link-form">
+              <input id="link-name" type="text" placeholder="名称，例如 WorkBuddy" maxlength="24" required />
+              <input id="link-url" type="url" placeholder="https://…" required />
+              <button type="submit" class="primary-btn">添加</button>
+            </form>
+          </div>
+          <div class="link-grid link-grid--large" id="link-grid-page"></div>
+        </section>
+
+        <!-- 账号与云同步 -->
+        <section class="view" data-scene="cloud">
+          <div class="view-head view-head--row">
+            <div>
+              <h1>账号与云同步</h1>
+              <p>支持 Supabase 云端账号（线上/离线模式切换）与纯净标准 WebDAV 网盘同步；所有密码均由 Windows DPAPI 加密保管。</p>
+            </div>
+            <div class="rem-actions">
+              <button class="ghost-btn" id="btn-cloud-mode-toggle" type="button">切换为线上模式</button>
+              <button class="ghost-btn" id="btn-cloud-pull" type="button">从云端拉取</button>
+              <button class="ghost-btn" id="btn-cloud-push" type="button">推送到云端</button>
+              <button class="primary-btn" id="btn-cloud-sync-now" type="button">立即同步</button>
+            </div>
+          </div>
+
+          <div class="cloud-banner card" id="cloud-overview-bar">
+            <span class="cloud-mode-badge" id="cloud-mode-badge">离线模式</span>
+            <span class="cloud-overview-text" id="cloud-overview-text">当前仅在本地读写数据；登录云端账号或开启网盘 WebDAV 后即可开启线上模式并多端同步。</span>
+          </div>
+
+          <div class="grid-2 cloud-grid">
+            <!-- 卡片 1：云端账号 (Supabase) -->
+            <article class="card">
+              <header class="card-head">
+                <h2>云端账号（Supabase）</h2>
+                <span class="card-hint" id="cloud-auth-badge">未登录</span>
+              </header>
+
+              <form class="cloud-form" id="cloud-sb-form">
+                <label class="cloud-field">
+                  <span>Project URL</span>
+                  <input id="sb-url" type="url" placeholder="https://xxxx.supabase.co" autocomplete="off" />
+                </label>
+                <label class="cloud-field">
+                  <span>Anon Key</span>
+                  <input id="sb-key" type="password" placeholder="粘贴你的 Supabase anon public key（已保存可留空）" autocomplete="off" />
+                </label>
+                <div class="cloud-btn-row">
+                  <button class="ghost-btn" id="btn-sb-test" type="button">测试连接</button>
+                  <button class="ghost-btn" id="btn-sb-copy-sql" type="button">复制建表 SQL</button>
+                  <button class="primary-btn" type="submit">保存后端配置</button>
+                </div>
+              </form>
+
+              <div class="cloud-divider"></div>
+
+              <div id="cloud-auth-logged-out">
+                <div class="cloud-auth-tabs" id="cloud-auth-tabs">
+                  <button class="rem-tab is-on" data-auth-tab="signin" type="button">登录账号</button>
+                  <button class="rem-tab" data-auth-tab="signup" type="button">注册新账号</button>
+                </div>
+                <form class="cloud-form" id="cloud-auth-form">
+                  <label class="cloud-field" id="auth-name-wrap" hidden>
+                    <span>显示昵称</span>
+                    <input id="auth-name" type="text" placeholder="例如 saint" maxlength="40" />
+                  </label>
+                  <label class="cloud-field">
+                    <span>邮箱</span>
+                    <input id="auth-email" type="email" placeholder="name@example.com" required />
+                  </label>
+                  <label class="cloud-field">
+                    <span>密码</span>
+                    <input id="auth-password" type="password" placeholder="至少 6 位" minlength="6" required />
+                  </label>
+                  <div class="cloud-btn-row">
+                    <button class="primary-btn" id="btn-auth-submit" type="submit">登录并进入线上模式</button>
+                  </div>
+                </form>
+              </div>
+
+              <div class="cloud-account-box" id="cloud-auth-logged-in" hidden>
+                <div class="cloud-account-meta">
+                  <strong id="auth-user-name">—</strong>
+                  <span id="auth-user-email">—</span>
+                </div>
+                <button class="ghost-btn ghost-btn--danger" id="btn-auth-signout" type="button">退出登录</button>
+              </div>
+            </article>
+
+            <!-- 卡片 2：网盘云同步 (纯净标准 WebDAV) -->
+            <article class="card">
+              <header class="card-head">
+                <h2>网盘云同步（纯净 WebDAV）</h2>
+                <label class="rule-switch" title="启用网盘 WebDAV 同步">
+                  <input type="checkbox" id="dav-enabled" />
+                  <span></span>
+                </label>
+              </header>
+
+              <div class="dav-provider-grid" id="dav-provider-grid">
+                <button class="dav-prov-btn is-on" data-dav-provider="jianguoyun" type="button">
+                  <strong>坚果云</strong>
+                  <span>官方 WebDAV（推荐）</span>
+                </button>
+                <button class="dav-prov-btn" data-dav-provider="baidu_webdav" type="button">
+                  <strong>百度网盘</strong>
+                  <span>Alist 标准 WebDAV</span>
+                </button>
+                <button class="dav-prov-btn" data-dav-provider="quark_webdav" type="button">
+                  <strong>夸克网盘</strong>
+                  <span>Alist 标准 WebDAV</span>
+                </button>
+                <button class="dav-prov-btn" data-dav-provider="custom_webdav" type="button">
+                  <strong>通用 WebDAV</strong>
+                  <span>NAS / Nextcloud</span>
+                </button>
+              </div>
+
+              <div class="dav-guide" id="dav-guide"></div>
+
+              <form class="cloud-form" id="cloud-dav-form">
+                <label class="cloud-field">
+                  <span>WebDAV 地址</span>
+                  <input id="dav-url" type="url" placeholder="https://dav.jianguoyun.com/dav/" required />
+                </label>
+                <div class="cloud-form-2col">
+                  <label class="cloud-field">
+                    <span>账号 / 邮箱</span>
+                    <input id="dav-user" type="text" placeholder="登录用户名或邮箱" autocomplete="off" />
+                  </label>
+                  <label class="cloud-field">
+                    <span>应用密码</span>
+                    <input id="dav-pass" type="password" placeholder="已保存可留空" autocomplete="off" />
+                  </label>
+                </div>
+                <label class="cloud-field">
+                  <span>网盘同步目录</span>
+                  <input id="dav-dir" type="text" placeholder="/隐藏式个人助手" maxlength="120" />
+                </label>
+                <div class="cloud-btn-row">
+                  <button class="ghost-btn" id="btn-dav-test" type="button">测试连接</button>
+                  <button class="primary-btn" type="submit">保存网盘配置</button>
+                </div>
+              </form>
+            </article>
+
+            <!-- 卡片 3：同步范围、端到端加密与自动策略 -->
+            <article class="card">
+              <header class="card-head">
+                <h2>同步范围与加密策略</h2>
+                <span class="card-hint">MES 缓存与 AI 登录态永不上传</span>
+              </header>
+
+              <form class="cloud-form" id="cloud-prefs-form">
+                <div class="cloud-check-group">
+                  <label class="cloud-check-item">
+                    <input type="checkbox" id="sync-scope-kanban" checked />
+                    <span><b>任务看板与项目</b>（<code>kanban.json</code>）</span>
+                  </label>
+                  <label class="cloud-check-item">
+                    <input type="checkbox" id="sync-scope-state" checked />
+                    <span><b>首页待办、便签与快捷方式</b>（<code>workbench-state.json</code>）</span>
+                  </label>
+                  <label class="cloud-check-item">
+                    <input type="checkbox" id="sync-scope-kb" />
+                    <span><b>知识库笔记</b>（<code>.md / .txt</code>；同步前请确认不含公司内部资料，建议开启加密）</span>
+                  </label>
+                </div>
+
+                <div class="cloud-divider"></div>
+
+                <div class="setting-row cloud-e2ee-row">
+                  <div>
+                    <h3>端到端加密（AES-256-GCM）</h3>
+                    <p>开启后先在本机加密再上传云端/网盘，换电脑同步需填相同口令。</p>
+                  </div>
+                  <label class="rule-switch">
+                    <input type="checkbox" id="sync-e2ee-enabled" />
+                    <span></span>
+                  </label>
+                </div>
+                <label class="cloud-field">
+                  <span>加密口令</span>
+                  <input id="sync-e2ee-pass" type="password" placeholder="设置端到端加密口令（已设置可留空）" autocomplete="off" />
+                </label>
+
+                <div class="cloud-form-2col">
+                  <label class="cloud-check-item">
+                    <input type="checkbox" id="sync-auto-startup" checked />
+                    <span>启动后自动同步</span>
+                  </label>
+                  <label class="cloud-check-item">
+                    <input type="checkbox" id="sync-auto-change" checked />
+                    <span>数据改动 15 秒后自动同步</span>
+                  </label>
+                </div>
+
+                <label class="cloud-field">
+                  <span>定时自动同步间隔</span>
+                  <select class="setting-select" id="sync-interval">
+                    <option value="0">关闭定时轮询</option>
+                    <option value="5">每 5 分钟</option>
+                    <option value="10">每 10 分钟</option>
+                    <option value="30">每 30 分钟</option>
+                  </select>
+                </label>
+
+                <div class="cloud-btn-row">
+                  <button class="primary-btn" type="submit">保存同步设置</button>
+                </div>
+              </form>
+            </article>
+
+            <!-- 卡片 4：同步状态与日志 -->
+            <article class="card">
+              <header class="card-head">
+                <h2>同步状态与日志</h2>
+                <button class="ghost-btn" id="btn-cloud-conflicts" type="button">打开冲突备份目录</button>
+              </header>
+              <div class="cloud-last-summary" id="cloud-last-summary">尚未同步</div>
+              <div class="cloud-log-list" id="cloud-log-list"></div>
+            </article>
+          </div>
+        </section>
+
+        <!-- 设置 -->
+        <section class="view" data-scene="settings">
+          <div class="view-head">
+            <h1>设置</h1>
+            <p>偏好存在本机，不上传。</p>
+          </div>
+          <div class="card card--setting" id="prefs-card">
+            <div class="setting-row">
+              <div>
+                <h3>极简模式（隐藏悬浮球）</h3>
+                <p>开启后桌面不常驻悬浮球，直接从屏幕触发角往中心拉出对话。</p>
+              </div>
+              <label class="rule-switch">
+                <input type="checkbox" id="pref-minimal" />
+                <span></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <h3>边角拖出对话</h3>
+                <p>从屏幕角落向中心拉动时展开 AI 悬浮窗。</p>
+              </div>
+              <label class="rule-switch">
+                <input type="checkbox" id="pref-corner-reveal" />
+                <span></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <h3>触发角落</h3>
+                <p>从哪个角往屏幕中心拉出对话悬浮窗。</p>
+              </div>
+              <select class="setting-select" id="pref-corner">
+                <option value="top-right">右上角</option>
+                <option value="bottom-left">左下角（任务栏）</option>
+                <option value="bottom-right">右下角（任务栏）</option>
+                <option value="top-left">左上角</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <h3>主力 AI</h3>
+                <p>划词查询、划词翻译默认投向的 AI。</p>
+              </div>
+              <select class="setting-select" id="pref-primary-site">
+                <option value="deepseek">DeepSeek</option>
+                <option value="doubao">豆包</option>
+                <option value="qianwen">千问</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <h3>选中文字弹出圆球</h3>
+                <p>划词后在选区旁弹出快捷查询/环形菜单圆球。</p>
+              </div>
+              <label class="rule-switch">
+                <input type="checkbox" id="pref-selection" />
+                <span></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <h3>对话悬浮窗置顶</h3>
+                <p>让 AI 对话悬浮窗始终浮在其他应用前面。</p>
+              </div>
+              <label class="rule-switch">
+                <input type="checkbox" id="pref-panel-ontop" />
+                <span></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <h3>开机自启</h3>
+                <p>登录 Windows 时自动启动隐藏式个人助手与工作台接收端。</p>
+              </div>
+              <label class="rule-switch">
+                <input type="checkbox" id="pref-autolaunch" />
+                <span></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="card card--setting card--setting-gap">
+            <div class="setting-row">
+              <div>
+                <h3>外观</h3>
+                <p>工作台跟随你的阅读习惯。</p>
+              </div>
+              <div class="segmented" id="theme-seg">
+                <button data-theme-set="light" class="is-on">浅色</button>
+                <button data-theme-set="dark">深色</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <h3>数据</h3>
+                <p>待办、便签、快捷方式只保存在这台电脑上。</p>
+              </div>
+              <button class="ghost-btn ghost-btn--danger" id="btn-reset">清空本地数据</button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <h3>关于</h3>
+                <p id="about-line">隐藏式个人助手 · Saint 的工作台。</p>
+              </div>
+              <span class="badge" id="about-version">—</span>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="workbench.js"></script>
+</body>
+</html>

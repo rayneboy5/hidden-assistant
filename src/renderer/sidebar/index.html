@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self';" />
+  <title>工作台</title>
+  <link rel="stylesheet" href="sidebar.css" />
+</head>
+<body>
+  <button class="dock" id="dock" title="Saint 的工作台">
+    <span class="dock-badge" id="dock-badge" hidden></span>
+    <span class="dock-sheen" aria-hidden="true"></span>
+    <span class="dock-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24">
+        <rect x="3.4" y="3.4" width="7.2" height="7.2" rx="2.1" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <rect x="13.4" y="3.4" width="7.2" height="7.2" rx="2.1" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <rect x="3.4" y="13.4" width="7.2" height="7.2" rx="2.1" fill="none" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M17 13.6v6.8M13.6 17h6.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      </svg>
+    </span>
+    <span class="dock-label" aria-hidden="true">工作台</span>
+  </button>
+  <script src="sidebar.js"></script>
+</body>
+</html>
