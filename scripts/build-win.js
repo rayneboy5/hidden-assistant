@@ -28,12 +28,26 @@ const APP_EXE_NAME = '隐藏式个人助手.exe';
 const CACHE = path.join(process.env.LOCALAPPDATA || '', 'electron-builder', 'Cache');
 const INSTALLED_FALLBACK = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'DeepSeekFloatball');
 const RCEDIT = path.join(CACHE, 'winCodeSign', 'winCodeSign-2.6.0', 'rcedit-x64.exe');
-const MAKENSIS_CANDIDATES = [
-  path.join(CACHE, 'nsis', 'nsis-3.0.4.1', 'makensis.exe'),
-  'C:\\Program Files (x86)\\NSIS\\makensis.exe',
-  'C:\\Program Files\\NSIS\\makensis.exe',
-];
-const MAKENSIS = MAKENSIS_CANDIDATES.find((p) => fs.existsSync(p)) || MAKENSIS_CANDIDATES[0];
+function findMakensis() {
+  const candidates = [
+    process.env.MAKENSIS_PATH || '',
+    path.join(CACHE, 'nsis', 'nsis-3.0.4.1', 'makensis.exe'),
+    'C:\\Program Files (x86)\\NSIS\\makensis.exe',
+    'C:\\Program Files\\NSIS\\makensis.exe',
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  try {
+    const r = spawnSync('where', ['makensis'], { encoding: 'utf8', windowsHide: true });
+    if (r.status === 0 && r.stdout) {
+      const first = r.stdout.split(/\r?\n/).map((s) => s.trim()).find((s) => s && fs.existsSync(s));
+      if (first) return first;
+    }
+  } catch (_) {}
+  return candidates[0];
+}
+const MAKENSIS = findMakensis();
 const NSI = path.join(ROOT, 'build', 'installer.nsi');
 
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -91,6 +105,9 @@ if (!hasRcedit || !hasMakensis) {
   console.warn('⚠ 未找到 rcedit / makensis，将跳过「改图标」或「生成安装包」步骤。');
   console.warn(`  rcedit  : ${RCEDIT}  (${hasRcedit ? 'ok' : '缺失'})`);
   console.warn(`  makensis: ${MAKENSIS}  (${hasMakensis ? 'ok' : '缺失'})`);
+}
+if (process.env.CI === 'true' && !hasMakensis) {
+  fail('CI 环境下缺少 makensis.exe，无法生成 setup.exe 安装包');
 }
 
 /* ---------- 1. 组装 win-unpacked ---------- */
