@@ -207,10 +207,12 @@ function normalizeData(raw) {
 
   const archived = Array.isArray(src.archived) ? src.archived.map(normalizeArchived) : [];
   const syncedProjects = recomputeProjectProgress(projects);
+  const hasContent = syncedProjects.length > 0 || tasks.length > 0 || archived.length > 0;
+  const rawUpdatedAt = String(src.updatedAt || '').trim();
 
   return {
     version: 3,
-    updatedAt: String(src.updatedAt || '').trim() || new Date().toISOString(),
+    updatedAt: rawUpdatedAt || (hasContent ? new Date().toISOString() : ''),
     projects: syncedProjects,
     tasks,
     archived,
@@ -283,9 +285,11 @@ function createKanbanStore(options) {
     }
   }
 
-  function save(payload) {
+  function save(payload, options = {}) {
     const data = normalizeData(payload);
-    data.updatedAt = new Date().toISOString();
+    if (!options.preserveUpdatedAt || !data.updatedAt) {
+      data.updatedAt = new Date().toISOString();
+    }
     const text = JSON.stringify(data, null, 2) + '\n';
     try {
       writeAtomic(text);

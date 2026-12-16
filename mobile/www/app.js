@@ -433,6 +433,50 @@ function applySession(data, fallbackName = '') {
   return true;
 }
 
+function isKanbanEmpty(k) {
+  if (!k || typeof k !== 'object') return true;
+  const p = Array.isArray(k.projects) ? k.projects.length : 0;
+  const t = Array.isArray(k.tasks) ? k.tasks.length : 0;
+  const a = Array.isArray(k.archived) ? k.archived.length : 0;
+  return p === 0 && t === 0 && a === 0;
+}
+
+function isStateEmpty(s) {
+  if (!s || typeof s !== 'object') return true;
+  const todos = Array.isArray(s.todos) ? s.todos.length : 0;
+  const note = typeof s.note === 'string' ? s.note.trim() : '';
+  const links = Array.isArray(s.links) ? s.links : [];
+  const def = new Set([
+    'https://chat.deepseek.com',
+    'https://www.doubao.com',
+    'https://tongyi.aliyun.com',
+    'https://github.com',
+  ]);
+  const hasCustom = links.some((l) => l && l.url && !def.has(String(l.url)));
+  return todos === 0 && !note && !hasCustom;
+}
+
+async function pushBundleToSupabase(token, bundle) {
+  const json = JSON.stringify(bundle);
+  const hash = await sha256Hex(json);
+  const payloadToSend = cloud.e2eeEnabled ? await encryptBundle(bundle, cloud.e2eePassphrase) : bundle;
+  await sbFetch('/rest/v1/workbench_snapshots?on_conflict=user_id,scope', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates,return=representation',
+    },
+    body: JSON.stringify({
+      user_id: cloud.session.user.id,
+      scope: 'main',
+      payload: payloadToSend,
+      content_hash: hash,
+      updated_at: new Date().toISOString(),
+    }),
+  });
+}
+
 async function syncWithSupabase(direction = 'both', silent = false) {
   const token = await ensureToken();
   const uidStr = encodeURIComponent(cloud.session.user.id);
@@ -443,64 +487,116 @@ async function syncWithSupabase(direction = 'both', silent = false) {
   const remoteRow = Array.isArray(rows) && rows.length ? rows[0] : null;
   const remoteBundle = remoteRow && remoteRow.payload ? await decryptBundle(remoteRow.payload, cloud.e2eePassphrase) : null;
 
-  const localBundle = {
-    version: 1,
-    updatedAt: new Date().toISOString(),
-    kanban,
-    workbenchState: wbState,
-  };
-  const localJson = JSON.stringify(localBundle);
-  const localHash = await sha256Hex(localJson);
-
-  const maxLocalTs = Math.max(Date.parse(kanban.updatedAt || '') || 0, Date.parse(wbState.updatedAt || '') || 0);
-  const maxRemoteTs = remoteBundle
-    ? Math.max(
-        Date.parse((remoteBundle.kanban && remoteBundle.kanban.updatedAt) || '') || 0,
-        Date.parse((remoteBundle.workbenchState && remoteBundle.workbenchState.updatedAt) || '') || 0
-      )
-    : 0;
+  const kLocalEmpty = isKanbanEmpty(kanban);
+  const sLocalEmpty = isStateEmpty(wbState);
+  const kRemoteEmpty = !remoteBundle || isKanbanEmpty(remoteBundle.kanban);
+  const sRemoteEmpty = !remoteBundle || isStateEmpty(remoteBundle.workbenchState);
 
   let msg = '';
   if (direction === 'pull') {
     if (!remoteBundle) {
       msg = '云端暂无快照';
     } else {
-      if (remoteBundle.kanban) kanban = remoteBundle.kanban;
-      if (remoteBundle.workbenchState) wbState = remoteBundle.workbenchState;
+      let pulled = false;
+      if (remoteBundle.kanban && (!kRemoteEmpty || kLocalEmpty)) {
+        kanban = remoteBundle.kanban;
+        pulled = true;
+      }
+      if (remoteBundle.workbenchState && (!sRemoteEmpty || sLocalEmpty)) {
+        wbState = remoteBundle.workbenchState;
+        pulled = true;
+      }
+      if (pulled) {
+        writeJson(STORAGE.kanban, kanban);
+        writeJson(STORAGE.state, wbState);
+        applyTheme(wbState.theme);
+        renderAll();
+      }
+      msg = pulled ? '已从云端拉取最新数据' : '云端暂无可拉取数据';
+    }
+  } else if (direction === 'push') {
+    if (remoteBundle && (!kRemoteEmpty || !sRemoteEmpty) && kLocalEmpty && sLocalEmpty) {
+      throw new Error('手机端本地均为空，已阻止空数据覆盖云端快照；请先点「拉取」');
+    }
+    await pushBundleToSupabase(token, {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      kanban,
+      workbenchState: wbState,
+    });
+    msg = remoteBundle ? '本地改动已推送到云端' : '首次快照已上传云端';
+  } else if (!remoteBundle) {
+    if (kLocalEmpty && sLocalEmpty) {
+      msg = '云端与本机均暂无数据';
+    } else {
+      await pushBundleToSupabase(token, {
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        kanban,
+        workbenchState: wbState,
+      });
+      msg = '首次快照已上传云端';
+    }
+  } else {
+    let pulled = false;
+    let needPush = false;
+    const acts = [];
+
+    if (kLocalEmpty && !kRemoteEmpty) {
+      kanban = remoteBundle.kanban;
+      pulled = true;
+      acts.push('拉取看板');
+    } else if (!kLocalEmpty && kRemoteEmpty) {
+      needPush = true;
+      acts.push('上传看板');
+    } else if (!kLocalEmpty && !kRemoteEmpty) {
+      const kLocalTs = Date.parse(kanban.updatedAt || '') || 0;
+      const kRemoteTs = Date.parse((remoteBundle.kanban && remoteBundle.kanban.updatedAt) || '') || 0;
+      if (kRemoteTs > kLocalTs) {
+        kanban = remoteBundle.kanban;
+        pulled = true;
+        acts.push('更新看板');
+      } else if (kLocalTs > kRemoteTs) {
+        needPush = true;
+        acts.push('上传看板');
+      }
+    }
+
+    if (sLocalEmpty && !sRemoteEmpty) {
+      wbState = remoteBundle.workbenchState;
+      pulled = true;
+      acts.push('拉取工作台');
+    } else if (!sLocalEmpty && sRemoteEmpty) {
+      needPush = true;
+      acts.push('上传工作台');
+    } else if (!sLocalEmpty && !sRemoteEmpty) {
+      const sLocalTs = Date.parse(wbState.updatedAt || '') || 0;
+      const sRemoteTs = Date.parse((remoteBundle.workbenchState && remoteBundle.workbenchState.updatedAt) || '') || 0;
+      if (sRemoteTs > sLocalTs) {
+        wbState = remoteBundle.workbenchState;
+        pulled = true;
+        acts.push('更新工作台');
+      } else if (sLocalTs > sRemoteTs) {
+        needPush = true;
+        acts.push('上传工作台');
+      }
+    }
+
+    if (pulled) {
       writeJson(STORAGE.kanban, kanban);
       writeJson(STORAGE.state, wbState);
       applyTheme(wbState.theme);
       renderAll();
-      msg = '已从云端拉取最新数据';
     }
-  } else if (direction === 'push' || !remoteBundle || (direction === 'both' && maxLocalTs > maxRemoteTs && remoteRow.content_hash !== localHash)) {
-    const payloadToSend = cloud.e2eeEnabled ? await encryptBundle(localBundle, cloud.e2eePassphrase) : localBundle;
-    await sbFetch('/rest/v1/workbench_snapshots?on_conflict=user_id,scope', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        Prefer: 'resolution=merge-duplicates,return=representation',
-      },
-      body: JSON.stringify({
-        user_id: cloud.session.user.id,
-        scope: 'main',
-        payload: payloadToSend,
-        content_hash: localHash,
-        updated_at: new Date().toISOString(),
-      }),
-    });
-    msg = remoteBundle ? '本地改动已推送到云端' : '首次快照已上传云端';
-  } else if (maxRemoteTs > maxLocalTs) {
-    if (remoteBundle.kanban) kanban = remoteBundle.kanban;
-    if (remoteBundle.workbenchState) wbState = remoteBundle.workbenchState;
-    writeJson(STORAGE.kanban, kanban);
-    writeJson(STORAGE.state, wbState);
-    applyTheme(wbState.theme);
-    renderAll();
-    msg = '已自动同步较新的云端数据';
-  } else {
-    msg = '云端与本机数据一致';
+    if (needPush) {
+      await pushBundleToSupabase(token, {
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        kanban,
+        workbenchState: wbState,
+      });
+    }
+    msg = acts.length ? `已同步：${acts.join(' + ')}` : '云端与本机数据一致';
   }
 
   cloud.lastSyncAt = new Date().toISOString();

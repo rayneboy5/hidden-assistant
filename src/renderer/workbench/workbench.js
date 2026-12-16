@@ -2801,7 +2801,12 @@ if (el.cloudAuthForm) {
     if (res && res.status) renderCloudStatus(res.status);
     if (res && res.ok) {
       el.authPassword.value = '';
-      toast(res.message || (cloudAuthMode === 'signup' ? '注册成功' : '登录成功，已进入线上模式'));
+      if (cloudAuthMode !== 'signup') {
+        toast('登录成功，正在从云端同步数据…');
+        triggerCloudSync('both');
+      } else {
+        toast(res.message || '注册成功');
+      }
     } else {
       toast((res && res.error) || '认证失败');
     }
@@ -2956,9 +2961,12 @@ function boot() {
         if (!res || !res.ok || !res.state) return;
         const remoteTs = Date.parse(res.state.updatedAt || '') || 0;
         const localTs = Date.parse(state.updatedAt || '') || 0;
+        const hasLocalData =
+          (Array.isArray(state.todos) && state.todos.length > 0) ||
+          Boolean(state.note && state.note.trim());
         if (remoteTs > localTs) {
           applyIncomingWorkbenchState(res.state);
-        } else if (!remoteTs && bridge.stateSave) {
+        } else if (!remoteTs && hasLocalData && bridge.stateSave) {
           bridge.stateSave(state).catch(() => {});
         }
       })
