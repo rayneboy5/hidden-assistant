@@ -404,6 +404,73 @@ input:focus, select:focus, textarea:focus { border-color: var(--brand); }
 .m-range-row { display: flex; align-items: center; gap: 10px; }
 .m-range-row input { flex: 1; }
 .m-section-label { font-size: 12px; font-weight: 650; color: var(--ink-2); margin-top: 4px; }
+.m-section-label em { font-style: normal; }
+
+.m-thumbs { display: flex; flex-wrap: wrap; gap: 6px; padding-left: 29px; }
+.m-thumb {
+  width: 54px;
+  height: 54px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  background: var(--surface-soft);
+}
+.m-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.m-attach-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.m-attach-item {
+  position: relative;
+  height: 86px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface-soft);
+}
+.m-attach-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.m-attach-del {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(0, 0, 0, 0.7);
+  color: #fff;
+  font-size: 13px;
+}
+
+.m-lightbox {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.9);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  z-index: 80;
+}
+.m-lightbox[hidden] { display: none; }
+.m-lightbox-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #fff;
+}
+.m-lightbox img {
+  max-width: 100%;
+  max-height: 78dvh;
+  border-radius: 8px;
+  object-fit: contain;
+}
 
 .m-toast {
   position: fixed;

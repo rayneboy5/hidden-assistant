@@ -50,6 +50,22 @@ function makeReportId() {
   return `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function makeAttachmentId() {
+  return `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function normalizeAttachment(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const dataUrl = String(src.dataUrl || '').trim();
+  if (!dataUrl.startsWith('data:image/') || dataUrl.length > 800000) return null;
+  return {
+    id: String(src.id || '').trim() || makeAttachmentId(),
+    name: String(src.name || '').trim().slice(0, 80) || '图片附件',
+    dataUrl,
+    createdAt: String(src.createdAt || '').trim() || new Date().toISOString().slice(0, 10),
+  };
+}
+
 function inferReportType(target) {
   const value = String(target || '').trim();
   if (!value) return 'file';
@@ -87,6 +103,9 @@ function normalizeTask(raw) {
   const toneRaw = String(src.tone || '').trim();
   const prioRaw = String(src.priority || '').trim();
   const inferredPrio = toneRaw === 'red' || toneRaw === 'warn' ? 'high' : 'normal';
+  const attachments = Array.isArray(src.attachments)
+    ? src.attachments.map(normalizeAttachment).filter(Boolean).slice(0, 6)
+    : [];
   return {
     id: String(src.id || '').trim() || makeCardId(),
     title: String(src.title || '').trim() || '未命名任务',
@@ -98,6 +117,7 @@ function normalizeTask(raw) {
     tone: VALID_TONES.has(toneRaw) ? toneRaw : '',
     when: String(src.when || '').trim(),
     createdAt: String(src.createdAt || '').trim() || new Date().toISOString().slice(0, 10),
+    attachments,
   };
 }
 

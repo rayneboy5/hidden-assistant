@@ -917,6 +917,83 @@
     </main>
   </div>
 
+  <!-- 任务编辑弹窗（支持已提交/已完成任务编辑、补备注与截图照片） -->
+  <div class="wb-modal" id="kt-edit-modal" hidden>
+    <div class="wb-modal-box">
+      <header class="wb-modal-head">
+        <div>
+          <h3>编辑任务</h3>
+          <p class="wb-modal-sub" id="kte-sub">修改标题、状态、备注或添加照片截图</p>
+        </div>
+        <button class="win-btn" id="btn-kte-close" type="button" title="关闭">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2l5.6 5.6M8.8 3.2 3.2 8.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <form class="wb-modal-body" id="kt-edit-form">
+        <label class="cloud-field">
+          <span>任务标题</span>
+          <input id="kte-title" type="text" maxlength="100" required />
+        </label>
+        <div class="kte-row-3">
+          <label class="cloud-field">
+            <span>当前状态</span>
+            <select id="kte-status">
+              <option value="todo">待办</option>
+              <option value="doing">进行中</option>
+              <option value="done">已完成</option>
+            </select>
+          </label>
+          <label class="cloud-field">
+            <span>优先级</span>
+            <select id="kte-priority">
+              <option value="normal">普通</option>
+              <option value="high">高优</option>
+              <option value="low">低优</option>
+            </select>
+          </label>
+          <div class="cloud-field">
+            <span>联动项目</span>
+            <div class="kte-link-wrap">
+              <label class="kt-link-toggle">
+                <input id="kte-link-toggle" type="checkbox" />
+                <span>联动</span>
+              </label>
+              <select id="kte-project" hidden></select>
+            </div>
+          </div>
+        </div>
+        <label class="cloud-field">
+          <span>备注 / 结案说明</span>
+          <textarea id="kte-desc" class="kte-textarea" rows="4" maxlength="1000" placeholder="可随时补充执行进展、处理结果或结案备注…"></textarea>
+        </label>
+        <div class="cloud-field">
+          <div class="kte-attach-head">
+            <span>照片 / 截图附件（<em id="kte-attach-cnt">0</em>/6）</span>
+            <button class="ghost-btn" id="btn-kte-pick-img" type="button">选择图片</button>
+          </div>
+          <input id="kte-file-input" type="file" accept="image/*" multiple hidden />
+          <div class="kte-attach-drop" id="kte-attach-drop">
+            <span>支持拖入图片，或在弹窗内直接按 <b>Ctrl + V</b> 粘贴截图（自动压缩后同步到云端）</span>
+          </div>
+          <div class="kte-attach-grid" id="kte-attach-grid"></div>
+        </div>
+        <footer class="wb-modal-foot">
+          <button class="ghost-btn" id="btn-kte-cancel" type="button">取消</button>
+          <button class="primary-btn" type="submit">保存修改</button>
+        </footer>
+      </form>
+    </div>
+  </div>
+
+  <!-- 大图预览灯箱 -->
+  <div class="img-lightbox" id="img-lightbox" hidden>
+    <div class="img-lightbox-bar">
+      <span id="img-lightbox-name">图片预览</span>
+      <button class="ghost-btn" id="btn-lightbox-close" type="button">关闭 (Esc)</button>
+    </div>
+    <img id="img-lightbox-img" alt="附件大图预览" />
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="workbench.js"></script>
 </body>

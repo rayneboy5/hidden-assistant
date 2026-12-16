@@ -153,6 +153,24 @@ const el = {
   pdSubtaskTitle: $('#m-pd-subtask-title'),
   pdSubtasks: $('#m-pd-subtasks'),
   pdReports: $('#m-pd-reports'),
+  taskModal: $('#m-task-modal'),
+  teHead: $('#m-te-head'),
+  teClose: $('#m-te-close'),
+  teForm: $('#m-te-form'),
+  teTitle: $('#m-te-title'),
+  teStatus: $('#m-te-status'),
+  tePriority: $('#m-te-priority'),
+  teLinkToggle: $('#m-te-link-toggle'),
+  teProject: $('#m-te-project'),
+  teDesc: $('#m-te-desc'),
+  teAttachCnt: $('#m-te-attach-cnt'),
+  btnTePick: $('#m-btn-te-pick'),
+  teFile: $('#m-te-file'),
+  teAttachGrid: $('#m-te-attach-grid'),
+  lightbox: $('#m-lightbox'),
+  lightboxName: $('#m-lightbox-name'),
+  lightboxImg: $('#m-lightbox-img'),
+  lightboxClose: $('#m-lightbox-close'),
   toast: $('#m-toast'),
 };
 
@@ -678,17 +696,30 @@ function renderKanban() {
           const isDone = t.status === 'done';
           const p = projById(t.projectId);
           const nextLabel = t.status === 'todo' ? '开始做' : t.status === 'doing' ? '完成' : '重开';
+          const atts = Array.isArray(t.attachments) ? t.attachments : [];
+          const thumbs = atts.length
+            ? `<div class="m-thumbs">${atts
+                .map(
+                  (a) =>
+                    `<button class="m-thumb" data-m-img-preview="${esc(a.id)}" data-kt-id="${esc(t.id)}" type="button"><img src="${esc(a.dataUrl)}" alt="" /></button>`
+                )
+                .join('')}</div>`
+            : '';
           return `<div class="m-task-card ${isDone ? 'is-done' : ''}">
             <div class="m-task-top">
               <button class="m-check ${isDone ? 'is-on' : ''}" data-kt-act="toggle" data-kt-id="${esc(t.id)}" type="button">✓</button>
-              <div class="m-task-title">${esc(t.title)}</div>
+              <div style="flex:1;min-width:0" data-kt-act="edit" data-kt-id="${esc(t.id)}">
+                <div class="m-task-title">${esc(t.title)}</div>
+                ${t.desc ? `<div class="m-task-desc" style="padding-left:0;margin-top:3px;white-space:pre-wrap">${esc(t.desc)}</div>` : ''}
+              </div>
             </div>
-            ${t.desc ? `<div class="m-task-desc">${esc(t.desc)}</div>` : ''}
+            ${thumbs}
             <div class="m-task-foot">
               ${p ? `<span class="m-chip">联动·${esc(p.code)}</span>` : ''}
               ${t.priority === 'high' ? '<span class="m-chip m-chip--high">高优</span>' : ''}
               ${t.when ? `<span class="m-muted">${esc(t.when)}</span>` : ''}
               <div class="m-task-acts">
+                <button class="m-mini-btn" data-kt-act="edit" data-kt-id="${esc(t.id)}" type="button">编辑</button>
                 <button class="m-mini-btn" data-kt-act="advance" data-kt-id="${esc(t.id)}" type="button">${nextLabel}</button>
                 <button class="m-mini-btn m-mini-btn--del" data-kt-act="del" data-kt-id="${esc(t.id)}" type="button">删除</button>
               </div>
@@ -928,12 +959,23 @@ el.kbColsSeg.addEventListener('click', (e) => {
 });
 
 el.kbList.addEventListener('click', (e) => {
+  const imgBtn = e.target.closest('[data-m-img-preview]');
+  if (imgBtn) {
+    const task = (kanban.tasks || []).find((t) => t.id === imgBtn.dataset.ktId);
+    const att = task && (task.attachments || []).find((a) => a.id === imgBtn.dataset.mImgPreview);
+    if (att) openMobileLightbox(att.dataUrl, att.name || task.title);
+    return;
+  }
   const btn = e.target.closest('[data-kt-act]');
   if (!btn) return;
   const id = btn.dataset.ktId;
   const act = btn.dataset.ktAct;
   const task = (kanban.tasks || []).find((t) => t.id === id);
   if (!task) return;
+  if (act === 'edit') {
+    openMobileTaskEdit(id);
+    return;
+  }
   if (act === 'del') {
     kanban.tasks = kanban.tasks.filter((t) => t.id !== id);
   } else if (act === 'toggle') {
@@ -944,6 +986,173 @@ el.kbList.addEventListener('click', (e) => {
     task.tag = task.status === 'done' ? '已完成' : task.status === 'doing' ? '进行中' : '待办';
   }
   saveKanbanLocal();
+});
+
+/* ---- 移动端任务编辑、照片压缩与灯箱 ---- */
+
+let mEditingTaskId = null;
+let mEditingAttachments = [];
+
+function openMobileLightbox(dataUrl, name = '图片预览') {
+  el.lightboxImg.src = dataUrl;
+  el.lightboxName.textContent = name || '图片预览';
+  el.lightbox.hidden = false;
+}
+
+function closeMobileLightbox() {
+  el.lightbox.hidden = true;
+  el.lightboxImg.src = '';
+}
+
+function compressImageFileMobile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('无法解析该图片'));
+      img.onload = () => {
+        const maxSide = 1280;
+        let w = img.naturalWidth || img.width || 1;
+        let h = img.naturalHeight || img.height || 1;
+        if (w > maxSide || h > maxSide) {
+          if (w >= h) {
+            h = Math.max(1, Math.round((h * maxSide) / w));
+            w = maxSide;
+          } else {
+            w = Math.max(1, Math.round((w * maxSide) / h));
+            h = maxSide;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        let dataUrl = canvas.toDataURL('image/webp', 0.78);
+        if (!dataUrl.startsWith('data:image/webp')) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        }
+        resolve({
+          id: `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+          name: String(file.name || '照片').slice(0, 80),
+          dataUrl,
+          createdAt: todayDay(),
+        });
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderMobileEditAttachments() {
+  el.teAttachCnt.textContent = String(mEditingAttachments.length);
+  el.teAttachGrid.innerHTML = mEditingAttachments
+    .map(
+      (a) => `<div class="m-attach-item">
+        <img src="${esc(a.dataUrl)}" alt="" data-m-te-preview="${esc(a.id)}" />
+        <button class="m-attach-del" data-m-te-del="${esc(a.id)}" type="button">×</button>
+      </div>`
+    )
+    .join('');
+}
+
+function openMobileTaskEdit(taskId) {
+  const task = (kanban.tasks || []).find((t) => t.id === taskId);
+  if (!task) return;
+  mEditingTaskId = taskId;
+  mEditingAttachments = Array.isArray(task.attachments) ? task.attachments.map((a) => ({ ...a })) : [];
+  el.teHead.textContent = task.status === 'done' ? '编辑已完成任务（可补备注/照片）' : '编辑任务';
+  el.teTitle.value = task.title || '';
+  el.teStatus.value = task.status || 'todo';
+  el.tePriority.value = task.priority || 'normal';
+  el.teDesc.value = task.desc || '';
+
+  const projects = kanban.projects || [];
+  el.teProject.innerHTML = projects.length
+    ? projects.map((p) => `<option value="${esc(p.id)}">${esc(p.code)} · ${esc(p.name)}</option>`).join('')
+    : '<option value="">暂无项目</option>';
+  const hasProj = Boolean(task.projectId && projects.some((p) => p.id === task.projectId));
+  el.teLinkToggle.disabled = projects.length === 0;
+  el.teLinkToggle.checked = hasProj;
+  el.teProject.hidden = !hasProj;
+  if (hasProj) el.teProject.value = task.projectId;
+
+  renderMobileEditAttachments();
+  el.taskModal.hidden = false;
+}
+
+function closeMobileTaskEdit() {
+  el.taskModal.hidden = true;
+  mEditingTaskId = null;
+  mEditingAttachments = [];
+}
+
+el.teClose.addEventListener('click', closeMobileTaskEdit);
+el.taskModal.addEventListener('click', (e) => {
+  if (e.target === el.taskModal) closeMobileTaskEdit();
+});
+el.teLinkToggle.addEventListener('change', () => {
+  el.teProject.hidden = !el.teLinkToggle.checked;
+});
+el.btnTePick.addEventListener('click', () => el.teFile.click());
+el.teFile.addEventListener('change', async () => {
+  const files = Array.from(el.teFile.files || []).filter((f) => f && /^image\//i.test(f.type));
+  const remain = Math.max(0, 6 - mEditingAttachments.length);
+  if (remain <= 0) {
+    toast('最多附带 6 张照片');
+    el.teFile.value = '';
+    return;
+  }
+  for (const f of files.slice(0, remain)) {
+    try {
+      mEditingAttachments.push(await compressImageFileMobile(f));
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+  el.teFile.value = '';
+  renderMobileEditAttachments();
+});
+el.teAttachGrid.addEventListener('click', (e) => {
+  const del = e.target.closest('[data-m-te-del]');
+  if (del) {
+    mEditingAttachments = mEditingAttachments.filter((a) => a.id !== del.dataset.mTeDel);
+    renderMobileEditAttachments();
+    return;
+  }
+  const prev = e.target.closest('[data-m-te-preview]');
+  if (prev) {
+    const att = mEditingAttachments.find((a) => a.id === prev.dataset.mTePreview);
+    if (att) openMobileLightbox(att.dataUrl, att.name);
+  }
+});
+el.teForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const task = (kanban.tasks || []).find((t) => t.id === mEditingTaskId);
+  if (!task) return closeMobileTaskEdit();
+  const title = el.teTitle.value.trim();
+  if (!title) return;
+  const status = el.teStatus.value || 'todo';
+  const priority = el.tePriority.value || 'normal';
+  const projectId = el.teLinkToggle.checked && el.teProject.value ? el.teProject.value : '';
+  task.title = title;
+  task.desc = el.teDesc.value.trim();
+  task.status = status;
+  task.priority = priority;
+  task.projectId = projectId;
+  task.tag = status === 'done' ? '已完成' : status === 'doing' ? '进行中' : '待办';
+  task.tone = priority === 'high' ? 'warn' : '';
+  task.attachments = mEditingAttachments.map((a) => ({ ...a }));
+  activeKbCol = status;
+  el.kbColsSeg.querySelectorAll('[data-kb-col]').forEach((b) => b.classList.toggle('is-on', b.dataset.kbCol === activeKbCol));
+  closeMobileTaskEdit();
+  saveKanbanLocal();
+  toast('任务已更新');
+});
+el.lightboxClose.addEventListener('click', closeMobileLightbox);
+el.lightbox.addEventListener('click', (e) => {
+  if (e.target === el.lightbox) closeMobileLightbox();
 });
 
 el.btnNewProj.addEventListener('click', () => {

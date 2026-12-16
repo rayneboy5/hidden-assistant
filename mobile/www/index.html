@@ -303,6 +303,53 @@
     </div>
   </div>
 
+  <!-- 任务编辑弹层（支持已提交/已完成任务编辑、补备注与照片） -->
+  <div class="m-modal" id="m-task-modal" hidden>
+    <div class="m-modal-sheet">
+      <div class="m-modal-head">
+        <strong id="m-te-head">编辑任务</strong>
+        <button class="m-btn" id="m-te-close" type="button">关闭</button>
+      </div>
+      <form class="m-modal-body" id="m-te-form">
+        <input id="m-te-title" type="text" placeholder="任务标题" maxlength="100" required />
+        <div class="m-quick-controls">
+          <select id="m-te-status">
+            <option value="todo">待办</option>
+            <option value="doing">进行中</option>
+            <option value="done">已完成</option>
+          </select>
+          <select id="m-te-priority">
+            <option value="normal">普通</option>
+            <option value="high">高优</option>
+            <option value="low">低优</option>
+          </select>
+          <label class="m-link-toggle">
+            <input id="m-te-link-toggle" type="checkbox" />
+            <span>联动</span>
+          </label>
+        </div>
+        <select id="m-te-project" hidden></select>
+        <textarea id="m-te-desc" class="m-note" rows="4" placeholder="补充备注、执行记录或结案说明…"></textarea>
+        <div class="m-card-head">
+          <span class="m-section-label">照片 / 截图（<em id="m-te-attach-cnt">0</em>/6）</span>
+          <button class="m-btn" id="m-btn-te-pick" type="button">添加照片</button>
+        </div>
+        <input id="m-te-file" type="file" accept="image/*" multiple hidden />
+        <div class="m-attach-grid" id="m-te-attach-grid"></div>
+        <button class="m-btn m-btn--primary m-btn--full" type="submit">保存修改</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 全屏大图灯箱 -->
+  <div class="m-lightbox" id="m-lightbox" hidden>
+    <div class="m-lightbox-bar">
+      <span id="m-lightbox-name">图片预览</span>
+      <button class="m-btn" id="m-lightbox-close" type="button">关闭</button>
+    </div>
+    <img id="m-lightbox-img" alt="图片预览" />
+  </div>
+
   <div class="m-toast" id="m-toast"></div>
   <script src="./app.js"></script>
 </body>

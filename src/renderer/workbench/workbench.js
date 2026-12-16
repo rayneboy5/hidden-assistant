@@ -324,6 +324,28 @@ const el = {
   btnCloudConflicts: $('#btn-cloud-conflicts'),
   cloudLastSummary: $('#cloud-last-summary'),
   cloudLogList: $('#cloud-log-list'),
+
+  /* 任务编辑弹窗与大图灯箱 */
+  ktEditModal: $('#kt-edit-modal'),
+  ktEditForm: $('#kt-edit-form'),
+  kteSub: $('#kte-sub'),
+  btnKteClose: $('#btn-kte-close'),
+  btnKteCancel: $('#btn-kte-cancel'),
+  kteTitle: $('#kte-title'),
+  kteStatus: $('#kte-status'),
+  ktePriority: $('#kte-priority'),
+  kteLinkToggle: $('#kte-link-toggle'),
+  kteProject: $('#kte-project'),
+  kteDesc: $('#kte-desc'),
+  kteAttachCnt: $('#kte-attach-cnt'),
+  btnKtePickImg: $('#btn-kte-pick-img'),
+  kteFileInput: $('#kte-file-input'),
+  kteAttachDrop: $('#kte-attach-drop'),
+  kteAttachGrid: $('#kte-attach-grid'),
+  imgLightbox: $('#img-lightbox'),
+  imgLightboxName: $('#img-lightbox-name'),
+  imgLightboxImg: $('#img-lightbox-img'),
+  btnLightboxClose: $('#btn-lightbox-close'),
 };
 
 /* ---------------- 工具 ---------------- */
@@ -1707,6 +1729,15 @@ function kbCardHtml(task) {
   const projBadge = proj
     ? `<button class="kt-proj-chip" type="button" data-kt-jump-proj="${escapeHtml(proj.id)}" title="打开联动项目：${escapeHtml(proj.name)}">联动 · ${escapeHtml(proj.code)} ${escapeHtml(proj.name)}</button>`
     : '';
+  const attachments = Array.isArray(task.attachments) ? task.attachments : [];
+  const thumbsHtml = attachments.length
+    ? `<div class="kbd-thumbs">${attachments
+        .map(
+          (att) =>
+            `<button class="kbd-thumb" type="button" data-kb-img-preview="${escapeHtml(att.id)}" data-kb-card="${escapeHtml(task.id)}" title="${escapeHtml(att.name || '点击查看大图')}"><img src="${escapeHtml(att.dataUrl)}" alt="" /></button>`
+        )
+        .join('')}</div>`
+    : '';
 
   const pillCls =
     task.tone === 'warn'
@@ -1728,15 +1759,19 @@ function kbCardHtml(task) {
   return `<div class="kbd-task ${isDone ? 'is-done' : ''}">
     <div class="kbd-task-top">
       <button class="kt-card-check ${isDone ? 'is-on' : ''}" type="button" data-kb-act="toggle" data-kb-card="${escapeHtml(task.id)}" title="${isDone ? '标为未完成' : '勾选完成'}">✓</button>
-      <div class="kbd-task-title">${escapeHtml(task.title)}</div>
+      <div class="kbd-task-body" data-kb-act="edit" data-kb-card="${escapeHtml(task.id)}" title="点击编辑任务、补备注或传截图" style="flex:1;min-width:0;">
+        <div class="kbd-task-title">${escapeHtml(task.title)}</div>
+        ${task.desc ? `<div class="kbd-task-desc">${escapeHtml(task.desc)}</div>` : ''}
+      </div>
     </div>
-    ${task.desc ? `<div class="kbd-task-desc">${escapeHtml(task.desc)}</div>` : ''}
+    ${thumbsHtml}
     <div class="kbd-task-foot">
       ${projBadge}
       ${task.priority === 'high' ? '<span class="kt-prio-high">高优</span>' : ''}
       ${task.tag ? `<span class="kbd-pill ${pillCls}">${escapeHtml(task.tag)}</span>` : ''}
       ${task.when ? `<span class="kbd-when">${escapeHtml(task.when)}</span>` : ''}
       <div class="kbd-task-acts">
+        <button class="kbd-act-btn" type="button" data-kb-act="edit" data-kb-card="${escapeHtml(task.id)}" title="编辑 / 备注 / 截图">编辑</button>
         ${leftBtn}
         ${rightBtn}
         <button class="kbd-act-btn kbd-act-btn--del" type="button" data-kb-act="del" data-kb-card="${escapeHtml(task.id)}" title="删除">×</button>
@@ -2187,6 +2222,13 @@ el.kbFilterBar.addEventListener('click', (event) => {
 });
 
 el.kbBoardCols.addEventListener('click', async (event) => {
+  const previewBtn = event.target.closest('[data-kb-img-preview]');
+  if (previewBtn) {
+    const task = (kanbanData.tasks || []).find((t) => t.id === previewBtn.dataset.kbCard);
+    const att = task && (task.attachments || []).find((a) => a.id === previewBtn.dataset.kbImgPreview);
+    if (att) openLightbox(att.dataUrl, att.name || task.title);
+    return;
+  }
   const jumpBtn = event.target.closest('[data-kt-jump-proj]');
   if (jumpBtn) {
     openKanbanProjectDetail(jumpBtn.dataset.ktJumpProj);
@@ -2199,6 +2241,11 @@ el.kbBoardCols.addEventListener('click', async (event) => {
   const tasks = kanbanData.tasks || [];
   const task = tasks.find((t) => t.id === cardId);
   if (!task) return;
+
+  if (act === 'edit') {
+    openTaskEditModal(cardId);
+    return;
+  }
 
   const colsOrder = ['todo', 'doing', 'done'];
   if (act === 'del') {
@@ -2215,6 +2262,259 @@ el.kbBoardCols.addEventListener('click', async (event) => {
   }
   await saveKanban();
 });
+
+/* ---- 任务编辑弹窗、截图压缩与大图预览 ---- */
+
+let editingTaskId = null;
+let editingAttachments = [];
+
+function openLightbox(dataUrl, name = '图片预览') {
+  if (!el.imgLightbox || !el.imgLightboxImg) return;
+  el.imgLightboxImg.src = dataUrl;
+  if (el.imgLightboxName) el.imgLightboxName.textContent = name || '图片预览';
+  el.imgLightbox.hidden = false;
+}
+
+function closeLightbox() {
+  if (!el.imgLightbox) return;
+  el.imgLightbox.hidden = true;
+  if (el.imgLightboxImg) el.imgLightboxImg.src = '';
+}
+
+function compressImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('无法解析该图片'));
+      img.onload = () => {
+        const maxSide = 1280;
+        let w = img.naturalWidth || img.width || 1;
+        let h = img.naturalHeight || img.height || 1;
+        if (w > maxSide || h > maxSide) {
+          if (w >= h) {
+            h = Math.max(1, Math.round((h * maxSide) / w));
+            w = maxSide;
+          } else {
+            w = Math.max(1, Math.round((w * maxSide) / h));
+            h = maxSide;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        let dataUrl = canvas.toDataURL('image/webp', 0.78);
+        if (!dataUrl.startsWith('data:image/webp')) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        }
+        resolve({
+          id: `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+          name: String(file.name || '截图').slice(0, 80),
+          dataUrl,
+          createdAt: todayDay(),
+        });
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderEditAttachments() {
+  if (!el.kteAttachGrid) return;
+  if (el.kteAttachCnt) el.kteAttachCnt.textContent = String(editingAttachments.length);
+  el.kteAttachGrid.innerHTML = editingAttachments
+    .map(
+      (att) => `<div class="kte-attach-item">
+        <img src="${escapeHtml(att.dataUrl)}" alt="${escapeHtml(att.name)}" data-kte-preview="${escapeHtml(att.id)}" />
+        <button class="kte-attach-del" type="button" data-kte-del="${escapeHtml(att.id)}" title="移除图片">×</button>
+      </div>`
+    )
+    .join('');
+}
+
+async function appendAttachmentFiles(fileList) {
+  const files = Array.from(fileList || []).filter((f) => f && /^image\//i.test(f.type));
+  if (!files.length) {
+    toast('请选择或粘贴图片文件');
+    return;
+  }
+  const remain = Math.max(0, 6 - editingAttachments.length);
+  if (remain <= 0) {
+    toast('每个任务最多附带 6 张图片');
+    return;
+  }
+  for (const file of files.slice(0, remain)) {
+    try {
+      const att = await compressImageFile(file);
+      editingAttachments.push(att);
+    } catch (err) {
+      toast((err && err.message) || '图片处理失败');
+    }
+  }
+  renderEditAttachments();
+}
+
+function openTaskEditModal(taskId) {
+  const task = (kanbanData.tasks || []).find((t) => t.id === taskId);
+  if (!task || !el.ktEditModal) return;
+  editingTaskId = taskId;
+  editingAttachments = Array.isArray(task.attachments) ? task.attachments.map((a) => ({ ...a })) : [];
+
+  el.kteTitle.value = task.title || '';
+  el.kteStatus.value = task.status || 'todo';
+  el.ktePriority.value = task.priority || 'normal';
+  el.kteDesc.value = task.desc || '';
+  if (el.kteSub) {
+    el.kteSub.textContent =
+      task.status === 'done'
+        ? '已完成任务同样可以随时修改标题、补充结案备注与照片截图'
+        : '修改标题、状态、备注或添加照片截图（支持 Ctrl+V 粘贴）';
+  }
+
+  const projects = kanbanData.projects || [];
+  if (el.kteProject) {
+    el.kteProject.innerHTML = projects.length
+      ? projects.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.code)} · ${escapeHtml(p.name)}</option>`).join('')
+      : '<option value="">暂无项目</option>';
+  }
+  const hasProj = Boolean(task.projectId && projects.some((p) => p.id === task.projectId));
+  if (el.kteLinkToggle) {
+    el.kteLinkToggle.disabled = projects.length === 0;
+    el.kteLinkToggle.checked = hasProj;
+  }
+  if (el.kteProject) {
+    el.kteProject.hidden = !hasProj;
+    if (hasProj) el.kteProject.value = task.projectId;
+  }
+
+  renderEditAttachments();
+  el.ktEditModal.hidden = false;
+  el.kteTitle.focus();
+}
+
+function closeTaskEditModal() {
+  if (!el.ktEditModal) return;
+  el.ktEditModal.hidden = true;
+  editingTaskId = null;
+  editingAttachments = [];
+}
+
+if (el.kteLinkToggle) {
+  el.kteLinkToggle.addEventListener('change', () => {
+    const on = el.kteLinkToggle.checked;
+    if (el.kteProject) {
+      el.kteProject.hidden = !on;
+      if (on && !el.kteProject.value && el.kteProject.options.length > 0) {
+        el.kteProject.selectedIndex = 0;
+      }
+    }
+  });
+}
+if (el.btnKteClose) el.btnKteClose.addEventListener('click', closeTaskEditModal);
+if (el.btnKteCancel) el.btnKteCancel.addEventListener('click', closeTaskEditModal);
+if (el.ktEditModal) {
+  el.ktEditModal.addEventListener('click', (event) => {
+    if (event.target === el.ktEditModal) closeTaskEditModal();
+  });
+  el.ktEditModal.addEventListener('paste', (event) => {
+    if (el.ktEditModal.hidden) return;
+    const items = event.clipboardData && event.clipboardData.items;
+    if (!items) return;
+    const imgFiles = [];
+    for (const item of items) {
+      if (item.kind === 'file' && /^image\//i.test(item.type)) {
+        const f = item.getAsFile();
+        if (f) imgFiles.push(f);
+      }
+    }
+    if (imgFiles.length) {
+      event.preventDefault();
+      appendAttachmentFiles(imgFiles);
+    }
+  });
+}
+if (el.btnKtePickImg && el.kteFileInput) {
+  el.btnKtePickImg.addEventListener('click', () => el.kteFileInput.click());
+  el.kteFileInput.addEventListener('change', async () => {
+    if (el.kteFileInput.files && el.kteFileInput.files.length) {
+      await appendAttachmentFiles(el.kteFileInput.files);
+      el.kteFileInput.value = '';
+    }
+  });
+}
+if (el.kteAttachDrop) {
+  el.kteAttachDrop.addEventListener('dragover', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    el.kteAttachDrop.classList.add('is-over');
+  });
+  el.kteAttachDrop.addEventListener('dragleave', () => {
+    el.kteAttachDrop.classList.remove('is-over');
+  });
+  el.kteAttachDrop.addEventListener('drop', async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    el.kteAttachDrop.classList.remove('is-over');
+    if (event.dataTransfer && event.dataTransfer.files) {
+      await appendAttachmentFiles(event.dataTransfer.files);
+    }
+  });
+}
+if (el.kteAttachGrid) {
+  el.kteAttachGrid.addEventListener('click', (event) => {
+    const delBtn = event.target.closest('[data-kte-del]');
+    if (delBtn) {
+      editingAttachments = editingAttachments.filter((a) => a.id !== delBtn.dataset.kteDel);
+      renderEditAttachments();
+      return;
+    }
+    const imgEl = event.target.closest('[data-kte-preview]');
+    if (imgEl) {
+      const att = editingAttachments.find((a) => a.id === imgEl.dataset.ktePreview);
+      if (att) openLightbox(att.dataUrl, att.name);
+    }
+  });
+}
+if (el.ktEditForm) {
+  el.ktEditForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const task = (kanbanData.tasks || []).find((t) => t.id === editingTaskId);
+    if (!task) {
+      closeTaskEditModal();
+      return;
+    }
+    const title = el.kteTitle.value.trim();
+    if (!title) return;
+    const status = el.kteStatus.value || 'todo';
+    const priority = el.ktePriority.value || 'normal';
+    const projectId =
+      el.kteLinkToggle && el.kteLinkToggle.checked && el.kteProject && el.kteProject.value
+        ? el.kteProject.value
+        : '';
+
+    task.title = title;
+    task.desc = el.kteDesc.value.trim();
+    task.status = status;
+    task.priority = priority;
+    task.projectId = projectId;
+    task.tag = status === 'done' ? '已完成' : status === 'doing' ? '进行中' : '待办';
+    task.tone = priority === 'high' ? 'warn' : '';
+    task.attachments = editingAttachments.map((a) => ({ ...a }));
+
+    closeTaskEditModal();
+    if (await saveKanban()) toast('任务已保存');
+  });
+}
+if (el.btnLightboxClose) el.btnLightboxClose.addEventListener('click', closeLightbox);
+if (el.imgLightbox) {
+  el.imgLightbox.addEventListener('click', (event) => {
+    if (event.target === el.imgLightbox) closeLightbox();
+  });
+}
 
 /* ---- 项目管理中心 & 详情资料事件 ---- */
 
@@ -2666,6 +2966,7 @@ document.addEventListener('drop', async (event) => {
   event.preventDefault();
   dragDepth = 0;
   el.mesDrop.classList.remove('is-over');
+  if (el.ktEditModal && !el.ktEditModal.hidden) return;
   const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
   if (!file) return;
   if (!needBridge('导入文件')) return;
@@ -2898,7 +3199,17 @@ if (el.btnCloudConflicts) {
 }
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && bridge && bridge.close) bridge.close();
+  if (event.key === 'Escape') {
+    if (el.imgLightbox && !el.imgLightbox.hidden) {
+      closeLightbox();
+      return;
+    }
+    if (el.ktEditModal && !el.ktEditModal.hidden) {
+      closeTaskEditModal();
+      return;
+    }
+    if (bridge && bridge.close) bridge.close();
+  }
   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') runProjectAction('open-chat');
 });
 
