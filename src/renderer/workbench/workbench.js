@@ -24,9 +24,9 @@ const PROJECTS = [
   {
     id: 'deepseek-floatball',
     name: '隐藏式个人助手',
-    version: 'v1.8.1',
-    desc: '集 DeepSeek / 豆包 / 千问 多家 AI 网页版、边角唤出、选区取词、屏幕翻转与个人工作台于一体的隐藏式桌面助手。',
-    tags: ['Electron', '桌面壳', '悬浮面板', '本机项目'],
+    version: 'v2.1.0',
+    desc: '无悬浮球极简设计：边角拖出个人工作台、工作台内一键唤出悬浮 AI 对话，自动扫描 D:\\AI项目 对接进度，集成 Supabase 加密云同步与安卓联动。',
+    tags: ['Electron', '隐形工作台', '悬浮对话', '自动扫描'],
     icon: 'chat',
     featured: true,
     actions: [
@@ -223,6 +223,7 @@ const el = {
   projNewStage: $('#proj-new-stage'),
   projNewNext: $('#proj-new-next'),
   projNewBlocker: $('#proj-new-blocker'),
+  projScanRootHint: $('#proj-scan-root-hint'),
   projKpis: $('#proj-kpis'),
   projArchivedCount: $('#proj-archived-count'),
   projArchivedBody: $('#proj-archived-body'),
@@ -266,7 +267,6 @@ const el = {
 
   /* 偏好设置 */
   prefsCard: $('#prefs-card'),
-  prefMinimal: $('#pref-minimal'),
   prefCornerReveal: $('#pref-corner-reveal'),
   prefCorner: $('#pref-corner'),
   prefPrimarySite: $('#pref-primary-site'),
@@ -506,13 +506,22 @@ function renderProjects() {
               </div>`
             : `<div class="proj-rep-chips"><span class="proj-rep-label">汇报资料：暂无（点「管理项目与资料」可附加）</span></div>`;
 
+          const bridgeBadge = p.dirPath
+            ? (p.hasBridgeFile
+                ? `<span class="proj-bridge-badge is-linked" title="${escapeHtml(p.bridgePath || '')}">已对接 workbench-project.json</span>`
+                : '<span class="proj-bridge-badge is-missing" title="点击右下角可生成标准化对接文件">未建对接文件</span>')
+            : '';
+
           return `<article class="card proj-kb-card">
             <div class="kb-pcard-head">
               <div class="kb-pcard-title">
                 <span class="kb-code-badge">${escapeHtml(p.code)}</span>
                 <span>${escapeHtml(p.name)}</span>
               </div>
-              <span class="kb-status-pill ${kbStatusClass(p.status)}">${escapeHtml(p.status)}</span>
+              <div class="kb-pcard-badges">
+                ${bridgeBadge}
+                <span class="kb-status-pill ${kbStatusClass(p.status)}">${escapeHtml(p.status)}</span>
+              </div>
             </div>
             <div class="kb-prog-row">
               <div class="kb-prog-track"><div class="kb-prog-fill" style="width:${prog}%"></div></div>
@@ -525,6 +534,9 @@ function renderProjects() {
             <div class="kb-pcard-foot">
               <span class="kb-counts">${modeLabel} · 子任务 ${st.total} 项（已完成 ${st.done}）${linkedLabel}</span>
               <div class="rem-actions">
+                ${p.dirPath ? `<button class="ghost-btn" type="button" data-proj-open-dir="${escapeHtml(p.id)}">打开目录</button>` : ''}
+                ${p.dirPath && !p.hasBridgeFile ? `<button class="ghost-btn" type="button" data-proj-init-bridge="${escapeHtml(p.id)}">生成对接文件</button>` : ''}
+                ${p.dirPath && p.hasBridgeFile ? `<button class="ghost-btn" type="button" data-proj-reveal-bridge="${escapeHtml(p.id)}">对接文件</button>` : ''}
                 <button class="primary-btn" type="button" data-proj-detail="${escapeHtml(p.id)}">管理项目与资料</button>
               </div>
             </div>
@@ -1924,7 +1936,9 @@ function switchView(view) {
   el.scroll.scrollTop = 0;
 
   if (view === 'kanban') loadKanban(true);
-  if (view === 'projects') loadKanban(false);
+  if (view === 'projects') {
+    loadKanban(false).then(() => scanLocalProjects({ showToast: false }));
+  }
   if (view === 'data') ensureMesLoaded(false);
   if (view === 'reminder') loadReminders();
   if (view === 'project-detail') loadProjectDetail();
@@ -2115,7 +2129,6 @@ function applyPrefsToDom(prefs) {
       .map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.label)}</option>`)
       .join('');
   }
-  if (el.prefMinimal) el.prefMinimal.checked = Boolean(prefs.minimalMode);
   if (el.prefCornerReveal) el.prefCornerReveal.checked = prefs.cornerReveal !== false;
   if (el.prefCorner && prefs.revealCorner) el.prefCorner.value = prefs.revealCorner;
   if (el.prefPrimarySite && prefs.primarySite) el.prefPrimarySite.value = prefs.primarySite;
@@ -2518,14 +2531,61 @@ if (el.imgLightbox) {
 
 /* ---- 项目管理中心 & 详情资料事件 ---- */
 
+async function scanLocalProjects({ showToast = false } = {}) {
+  if (!bridge || !bridge.projectsScan) return null;
+  try {
+    const res = await bridge.projectsScan({ merge: true });
+    if (res && res.kanban) {
+      kanbanData = res.kanban;
+      renderKanban();
+      renderProjects();
+    }
+    if (el.projScanRootHint && res) {
+      if (res.ok) {
+        el.projScanRootHint.textContent = `扫描目录：${res.rootDir}（共 ${res.totalDirs || 0} 个项目目录，已建对接文件 ${res.bridgeCount || 0} 个）`;
+      } else {
+        el.projScanRootHint.textContent = `扫描目录：${res.rootDir || 'D:\\AI项目'}（${res.error || '目录不可用'}）`;
+      }
+    }
+    if (showToast && res) {
+      toast(res.ok ? `已扫描 ${res.totalDirs || 0} 个项目（已对接 ${res.bridgeCount || 0} 个）` : (res.error || '扫描失败'));
+    }
+    return res;
+  } catch (_) {
+    if (showToast) toast('扫描项目目录失败');
+    return null;
+  }
+}
+
+$('#btn-proj-scan').addEventListener('click', () => {
+  if (!needBridge('扫描项目目录')) return;
+  scanLocalProjects({ showToast: true });
+});
+
+$('#btn-proj-root').addEventListener('click', async () => {
+  if (!needBridge('更换扫描目录') || !bridge.projectsPickRoot) return;
+  const res = await bridge.projectsPickRoot();
+  if (!res || res.canceled) return;
+  if (res.kanban) {
+    kanbanData = res.kanban;
+    renderKanban();
+    renderProjects();
+  }
+  if (el.projScanRootHint && res.rootDir) {
+    el.projScanRootHint.textContent = `扫描目录：${res.rootDir}（共 ${res.totalDirs || 0} 个项目目录，已建对接文件 ${res.bridgeCount || 0} 个）`;
+  }
+  toast(res.ok ? `已切换目录并扫描 ${res.totalDirs || 0} 个项目` : (res.error || '切换失败'));
+});
+
 $('#btn-proj-file').addEventListener('click', () => {
   if (!needBridge('定位文件')) return;
   bridge.kanbanOpenFile();
 });
 
-$('#btn-proj-refresh').addEventListener('click', () => {
-  loadKanban(true);
-  toast('已同步最新项目与任务进度');
+$('#btn-proj-refresh').addEventListener('click', async () => {
+  await loadKanban(true);
+  await scanLocalProjects({ showToast: false });
+  toast('已同步最新项目目录与任务进度');
 });
 
 $('#btn-proj-new').addEventListener('click', () => {
@@ -2564,10 +2624,46 @@ el.projNewForm.addEventListener('submit', async (event) => {
   if (await saveKanban()) toast(`已创建项目：${name}`);
 });
 
-el.projectList.addEventListener('click', (event) => {
+el.projectList.addEventListener('click', async (event) => {
   const repChip = event.target.closest('[data-rep-open-direct]');
   if (repChip) {
     openReportTarget(repChip.dataset.repOpenDirect);
+    return;
+  }
+  const openDirBtn = event.target.closest('[data-proj-open-dir]');
+  if (openDirBtn) {
+    const p = (kanbanData.projects || []).find((item) => item.id === openDirBtn.dataset.projOpenDir);
+    if (p && p.dirPath && bridge && bridge.projectOpenDir) {
+      const res = await bridge.projectOpenDir({ dirPath: p.dirPath });
+      if (res && !res.ok) toast(res.error || '打开目录失败');
+    }
+    return;
+  }
+  const revealBridgeBtn = event.target.closest('[data-proj-reveal-bridge]');
+  if (revealBridgeBtn) {
+    const p = (kanbanData.projects || []).find((item) => item.id === revealBridgeBtn.dataset.projRevealBridge);
+    if (p && bridge && bridge.projectOpenDir) {
+      const res = await bridge.projectOpenDir({ dirPath: p.dirPath, bridgePath: p.bridgePath, revealBridge: true });
+      if (res && !res.ok) toast(res.error || '定位对接文件失败');
+    }
+    return;
+  }
+  const initBridgeBtn = event.target.closest('[data-proj-init-bridge]');
+  if (initBridgeBtn) {
+    const p = (kanbanData.projects || []).find((item) => item.id === initBridgeBtn.dataset.projInitBridge);
+    if (p && bridge && bridge.projectInitBridge) {
+      const res = await bridge.projectInitBridge({ projectId: p.id, name: p.name, dirPath: p.dirPath });
+      if (res && res.ok) {
+        if (res.kanban) {
+          kanbanData = res.kanban;
+          renderKanban();
+          renderProjects();
+        }
+        toast('已生成 workbench-project.json 对接文件');
+      } else {
+        toast((res && res.error) || '生成对接文件失败');
+      }
+    }
     return;
   }
   const detailBtn = event.target.closest('[data-proj-detail]');
@@ -2902,7 +2998,6 @@ $$('#theme-seg [data-theme-set]').forEach((btn) => {
 });
 
 [
-  [el.prefMinimal, 'minimalMode', (node) => node.checked],
   [el.prefCornerReveal, 'cornerReveal', (node) => node.checked],
   [el.prefCorner, 'revealCorner', (node) => node.value],
   [el.prefPrimarySite, 'primarySite', (node) => node.value],

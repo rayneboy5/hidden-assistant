@@ -1,0 +1,26 @@
+{
+  "schema": "saint-workbench-project/v1",
+  "id": "P5",
+  "code": "P5",
+  "name": "个人工作台项目看板（隐藏式个人助手）",
+  "status": "进行中",
+  "progressMode": "subtasks",
+  "progress": 80,
+  "stage": "v2.1.0 开发中：移除桌面悬浮球，边角直开工作台，D:\\AI项目 自动扫描与对接文件标准",
+  "nextStep": "在 D:\\AI项目 各子项目中逐步补齐 workbench-project.json 并打包发布 v2.1.0",
+  "blocker": "",
+  "updatedAt": "2026-12-17",
+  "owner": "saint",
+  "subtasks": [
+    { "id": "sub-1", "title": "更名为隐藏式个人助手并拆分任务看板与项目数据模型（Schema v3）", "done": true, "status": "done" },
+    { "id": "sub-2", "title": "接入 Supabase 账号系统、AES-256-GCM 端到端加密云同步与防空覆盖保护", "done": true, "status": "done" },
+    { "id": "sub-3", "title": "搭建 GitHub Actions 双端自动构建（Windows + Android APK）", "done": true, "status": "done" },
+    { "id": "sub-4", "title": "任务编辑、已完成备注与截图附件（v2.0.2）及源码迁入 D:\\AI项目\\隐形工作台", "done": true, "status": "done" },
+    { "id": "sub-5", "title": "v2.1.0 移除悬浮球、边角直开工作台、项目目录自动扫描与对接文件联动", "done": false, "status": "doing" }
+  ],
+  "reports": [
+    { "id": "rep-1", "title": "项目说明文档 (README)", "path": "README.md" },
+    { "id": "rep-2", "title": "Supabase 建表 SQL", "path": "supabase-schema.sql" },
+    { "id": "rep-3", "title": "项目工作台对接文件", "path": "workbench-project.json" }
+  ]
+}

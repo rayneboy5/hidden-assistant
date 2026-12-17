@@ -290,12 +290,12 @@ function applyRevealCorner(corner) {
   return actual;
 }
 
-/** 极简模式：悬浮球彻底隐藏（对话从边角拖出） */
-function applyMinimalMode(enabled) {
-  if (!wm) return Boolean(enabled);
-  const actual = wm.setMinimalMode(enabled);
-  persist({ minimalMode: actual });
-  return actual;
+/** 桌面悬浮球已在 v2.1.0 彻底移除 */
+function applyMinimalMode() {
+  if (!wm) return true;
+  wm.setMinimalMode(true);
+  persist({ minimalMode: true });
+  return true;
 }
 
 /** 边角拖出手势开关 */
@@ -842,9 +842,8 @@ async function boot() {
 
   clipWatcher = createClipboardWatcher({ onState: pushClipboardState });
 
-  wm.createBall(initial, ballSize);
-  // 必须在球的 ready-to-show 之前把极简模式灌进去，否则球会先闪一下再消失
-  wm.setMinimalMode(state.minimalMode !== false);
+  // v2.1.0 起已彻底移除桌面悬浮球：不再创建球窗口，边角直接拉出工作台
+  wm.setMinimalMode(true);
   // 从哪个角拖出：建窗口前灌进去，第一次拖就是用户选的那个角
   wm.setRevealCorner(state.revealCorner);
   // 置顶开关必须在建窗口之前灌进去，否则面板会先以默认值出现在最上层
@@ -870,7 +869,7 @@ async function boot() {
     packaged: app.isPackaged,
     userDataDir: app.getPath('userData'),
     onOpenChat: () => {
-      if (wm) wm.showPanel();
+      if (wm) wm.togglePanel();
     },
     onOpenProject: () => {
       shell.openPath(path.join(__dirname, '..', '..')).catch(() => {});
@@ -918,14 +917,14 @@ async function boot() {
     getCorner: () => state.revealCorner,
     /* 热区按「含任务栏的屏幕边界」算 —— 任务栏那一角也能触发 */
     getCornerBounds: () => currentDisplayBounds(),
-    /* 边角拖出对话：只有在手势开关打开、且面板没开着的时候才接管这一下按下 */
+    /* 边角拖出工作台：只有在手势开关打开、且工作台没开着的时候才接管这一下按下 */
     isCornerEnabled: () => state.cornerReveal !== false,
-    onCornerStart: () => (wm ? wm.beginCornerReveal() : false),
+    onCornerStart: () => (wb ? wb.beginCornerReveal() : false),
     onCornerMove: (progress) => {
-      if (wm) wm.setCornerRevealProgress(progress);
+      if (wb) wb.setCornerRevealProgress(progress);
     },
     onCornerEnd: (open) => {
-      if (wm) wm.endCornerReveal(open);
+      if (wb) wb.endCornerReveal(open);
     },
     onKeyDown: (e, keys) => {
       if (stockRef) stockRef.handleKeyDown(e, keys);
@@ -990,7 +989,8 @@ async function boot() {
   });
 
   shortcutOk = globalShortcut.register(ACCELERATOR, () => {
-    if (wm) wm.togglePanel();
+    if (wb) wb.toggle();
+    else if (wm) wm.togglePanel();
   });
 
   /**
@@ -1257,14 +1257,11 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (!wm) return;
-    const ball = wm.getBallWindow();
-    if (ball && !ball.isDestroyed() && !wm.isMinimalMode()) {
-      if (ball.isMinimized()) ball.restore();
-      wm.restoreBall(false);
-      ball.showInactive();
+    if (wb) {
+      wb.show();
+      return;
     }
-    wm.showPanel();
+    if (wm) wm.showPanel();
   });
 
   app.whenReady().then(boot);

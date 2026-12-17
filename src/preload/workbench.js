@@ -56,13 +56,17 @@ contextBridge.exposeInMainWorld('saintWorkbench', {
   reminderStatus: () => ipcRenderer.invoke('workbench:reminder-status'),
   openReminderInbox: () => ipcRenderer.send('workbench:reminder-open-inbox'),
 
-  /* ---- 任务看板 ---- */
+  /* ---- 任务看板 & 本地项目自动扫描 ---- */
   kanbanLoad: () => ipcRenderer.invoke('workbench:kanban-load'),
   kanbanSave: (data) => ipcRenderer.invoke('workbench:kanban-save', data),
   kanbanOpenFile: () => ipcRenderer.send('workbench:kanban-open-file'),
   kanbanPickFile: () => ipcRenderer.invoke('workbench:kanban-pick-file'),
   kanbanOpenReport: (target) => ipcRenderer.invoke('workbench:kanban-open-report', target),
   kanbanRevealReport: (target) => ipcRenderer.invoke('workbench:kanban-reveal-report', target),
+  projectsScan: (options) => ipcRenderer.invoke('workbench:projects-scan', options || {}),
+  projectsPickRoot: () => ipcRenderer.invoke('workbench:projects-pick-root'),
+  projectInitBridge: (payload) => ipcRenderer.invoke('workbench:project-init-bridge', payload || {}),
+  projectOpenDir: (payload) => ipcRenderer.invoke('workbench:project-open-dir', payload || {}),
 
   minimize: () => ipcRenderer.send('workbench:minimize'),
   close: () => ipcRenderer.send('workbench:close'),

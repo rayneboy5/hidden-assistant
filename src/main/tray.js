@@ -11,32 +11,25 @@
 const path = require('path');
 const { Tray, Menu, nativeImage } = require('electron');
 const autolaunch = require('./autolaunch');
-const { BALL_SIZE_OPTIONS, TAB_STYLES, SELECT_BALL_SIZE_OPTIONS } = require('./state');
-const { SELECT_BALL_STYLES, CORNER_OPTIONS, CORNER_DEFAULT } = require('./state');
+const { SELECT_BALL_SIZE_OPTIONS, SELECT_BALL_STYLES, CORNER_OPTIONS, CORNER_DEFAULT } = require('./state');
 
 const ICON_PATH = path.join(__dirname, '..', '..', 'assets', 'icon.png');
 
 const MENU_LABELS = {
-  openWorkbench: '打开 Saint 的工作台',
-  openMain: '打开主窗口',
-  togglePanel: '打开对话面板',
-  toggleBall: '显示悬浮球',
-  ballSize: '悬浮球大小',
-  tabStyle: '贴边小标风格',
-  autoHide: '贴边自动收起',
+  openWorkbench: '打开个人工作台',
+  togglePanel: '打开悬浮 AI 对话',
+  openMain: '打开 AI 独立主窗口',
   panelOnTop: '小窗口置顶',
   selectionMenu: '选中文字弹出圆球',
   selectBallSize: '选区圆球大小',
   selectBallStyle: '选区圆球外观',
-  minimalMode: '极简模式（完全隐藏悬浮球）',
-  cornerReveal: '边角拖出对话',
+  cornerReveal: '边角拖出工作台',
   revealCorner: '从哪个角拖出',
   sites: 'AI 站点',
   primarySite: '主力 AI（选中文字时用它）',
   flipScreen: '屏幕上下翻转（Ctrl+Alt+↓）',
   restoreScreen: '恢复屏幕正立（Ctrl+Alt+↑）',
   autoLaunch: autolaunch.LOGIN_LABEL,
-  resetPosition: '重置位置',
   quit: '退出',
 };
 
@@ -51,16 +44,11 @@ function createTray(handlers) {
   const tray = new Tray(icon);
   tray.setToolTip('隐藏式个人助手');
 
-  const currentSize = () => (handlers.getBallSize ? handlers.getBallSize() : 72);
-  const currentTabStyle = () => (handlers.getTabStyle ? handlers.getTabStyle() : 'solid');
-  const currentAutoHide = () => (handlers.getAutoHide ? handlers.getAutoHide() : true);
   const currentPanelOnTop = () => (handlers.getPanelOnTop ? handlers.getPanelOnTop() : true);
   const currentSelectionMenu = () =>
     handlers.getSelectionMenu ? handlers.getSelectionMenu() !== false : true;
   const currentSelectBallSize = () =>
     handlers.getSelectBallSize ? handlers.getSelectBallSize() : 10;
-  const currentMinimalMode = () =>
-    handlers.getMinimalMode ? handlers.getMinimalMode() === true : false;
   const currentCornerReveal = () =>
     handlers.getCornerReveal ? handlers.getCornerReveal() !== false : true;
   const currentSelectBallStyle = () =>
@@ -82,10 +70,8 @@ function createTray(handlers) {
         label: MENU_LABELS.openWorkbench,
         click: () => handlers.openWorkbench && handlers.openWorkbench(),
       },
-      { type: 'separator' },
+      { label: MENU_LABELS.togglePanel, click: () => handlers.togglePanel && handlers.togglePanel() },
       { label: MENU_LABELS.openMain, click: () => handlers.openMain && handlers.openMain() },
-      { label: MENU_LABELS.togglePanel, click: () => handlers.togglePanel() },
-      { label: MENU_LABELS.toggleBall, click: () => handlers.toggleBall() },
       { type: 'separator' },
       {
         label: MENU_LABELS.sites,
@@ -106,44 +92,6 @@ function createTray(handlers) {
         })),
       },
       { type: 'separator' },
-      {
-        label: MENU_LABELS.ballSize,
-        submenu: [
-          ...BALL_SIZE_OPTIONS.map((opt) => ({
-            label: `${opt.label}（${opt.size}px）`,
-            type: 'radio',
-            checked: currentSize() === opt.size,
-            click: () => handlers.setBallSize && handlers.setBallSize(opt.size),
-          })),
-          { type: 'separator' },
-          {
-            label: '更小一点（球上 Ctrl+滚轮）',
-            click: () => handlers.setBallSize && handlers.setBallSize(currentSize() - 4),
-          },
-          {
-            label: '更大一点（球上 Ctrl+滚轮）',
-            click: () => handlers.setBallSize && handlers.setBallSize(currentSize() + 4),
-          },
-        ],
-      },
-      {
-        label: MENU_LABELS.tabStyle,
-        submenu: TAB_STYLES.map((opt) => ({
-          label: opt.label,
-          type: 'radio',
-          checked: currentTabStyle() === opt.value,
-          click: () => handlers.setTabStyle && handlers.setTabStyle(opt.value),
-        })),
-      },
-      {
-        label: MENU_LABELS.autoHide,
-        type: 'checkbox',
-        checked: currentAutoHide(),
-        click: (item) => {
-          const actual = handlers.setAutoHide ? handlers.setAutoHide(item.checked) : item.checked;
-          item.checked = actual !== false;
-        },
-      },
       {
         label: MENU_LABELS.panelOnTop,
         type: 'checkbox',
@@ -185,17 +133,6 @@ function createTray(handlers) {
         })),
       },
       { type: 'separator' },
-      {
-        label: MENU_LABELS.minimalMode,
-        type: 'checkbox',
-        checked: currentMinimalMode(),
-        click: (item) => {
-          const actual = handlers.setMinimalMode
-            ? handlers.setMinimalMode(item.checked)
-            : item.checked;
-          item.checked = actual === true;
-        },
-      },
       {
         label: MENU_LABELS.cornerReveal,
         type: 'checkbox',
@@ -244,13 +181,11 @@ function createTray(handlers) {
         },
       },
       { type: 'separator' },
-      { label: MENU_LABELS.resetPosition, click: () => handlers.resetPosition() },
-      { type: 'separator' },
       { label: MENU_LABELS.quit, click: () => handlers.quit() },
     ]);
 
-  // 左键单击托盘 = 切换面板，符合大多数人的直觉
-  tray.on('click', () => handlers.togglePanel());
+  // 左键单击托盘 = 切换个人工作台
+  tray.on('click', () => (handlers.openWorkbench ? handlers.openWorkbench() : handlers.togglePanel()));
 
   // 右键时现构建菜单再弹出，保证勾选态是「此刻」的。
   // 注意：不能同时用 setContextMenu，否则系统会自己再弹一次，出现两个菜单。

@@ -77,9 +77,9 @@
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.4 8.5A5.6 5.6 0 0 0 5.3 6.7M4.6 11.5a5.6 5.6 0 0 0 10.1 1.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M13 8.8h2.9V5.9M7 11.2H4.1v2.9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
             <span>同步</span>
           </button>
-          <button class="tb-btn" id="btn-chat" title="打开 AI 对话面板">
+          <button class="tb-btn" id="btn-chat" title="打开 / 收起悬浮 AI 对话">
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.4 6.1A2.1 2.1 0 0 1 5.5 4h9a2.1 2.1 0 0 1 2.1 2.1v5.2a2.1 2.1 0 0 1-2.1 2.1H8.7L5 16.2V13.4h-.5a1.1 1.1 0 0 1-1.1-1.1V6.1Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-            <span>对话</span>
+            <span>悬浮对话</span>
           </button>
           <div class="win-actions">
             <button class="win-btn" id="btn-min" title="最小化">
@@ -368,9 +368,11 @@
           <div class="view-head view-head--row">
             <div>
               <h1>项目</h1>
-              <p>管理全部项目进展、项目子任务与附带汇报资料（与「任务看板」独立，互不干扰）。</p>
+              <p id="proj-scan-root-hint">自动扫描本地项目目录（默认 D:\AI项目）并读取 workbench-project.json 对接进度，与「任务看板」独立。</p>
             </div>
             <div class="rem-actions">
+              <button class="ghost-btn" id="btn-proj-scan" type="button">扫描项目目录</button>
+              <button class="ghost-btn" id="btn-proj-root" type="button">更换目录</button>
               <button class="ghost-btn" id="btn-proj-file" type="button">定位数据文件</button>
               <button class="ghost-btn" id="btn-proj-refresh" type="button">刷新</button>
               <button class="primary-btn" id="btn-proj-new" type="button">新建项目</button>
@@ -812,18 +814,8 @@
           <div class="card card--setting" id="prefs-card">
             <div class="setting-row">
               <div>
-                <h3>极简模式（隐藏悬浮球）</h3>
-                <p>开启后桌面不常驻悬浮球，直接从屏幕触发角往中心拉出对话。</p>
-              </div>
-              <label class="rule-switch">
-                <input type="checkbox" id="pref-minimal" />
-                <span></span>
-              </label>
-            </div>
-            <div class="setting-row">
-              <div>
-                <h3>边角拖出对话</h3>
-                <p>从屏幕角落向中心拉动时展开 AI 悬浮窗。</p>
+                <h3>边角拖出工作台</h3>
+                <p>从屏幕触发角向中心拉动时直接打开个人工作台；悬浮 AI 对话在工作台右上角一键打开。</p>
               </div>
               <label class="rule-switch">
                 <input type="checkbox" id="pref-corner-reveal" />
@@ -833,7 +825,7 @@
             <div class="setting-row">
               <div>
                 <h3>触发角落</h3>
-                <p>从哪个角往屏幕中心拉出对话悬浮窗。</p>
+                <p>从哪个角往屏幕中心拉出个人工作台。</p>
               </div>
               <select class="setting-select" id="pref-corner">
                 <option value="top-right">右上角</option>

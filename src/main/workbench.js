@@ -14,11 +14,12 @@
 
 const path = require('path');
 const fs = require('fs');
-const { BrowserWindow, ipcMain, screen, shell, dialog, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, shell, dialog, Notification } = require('electron');
 const dataApi = require('./data');
 const reminderApi = require('./reminder');
 const kanbanApi = require('./kanban');
 const cloudSyncApi = require('./cloud-sync');
+const projectScanner = require('./project-scanner');
 
 const SIDEBAR_W = 54;
 const SIDEBAR_H = 108;
@@ -89,6 +90,8 @@ function createWorkbench(options) {
   let lastBadgeCount = 0;
   /** 首次打开时贴着面板摆一次；之后用户自己挪过就尊重他的位置 */
   let placedOnce = false;
+  let revealingCorner = false;
+  let lastAutoScanAt = 0;
 
   /* ---------------- 提醒 ----------------
    * 定时任务把数据推到本地接收端（HTTP 或收件箱文件），这里负责落库、
@@ -351,9 +354,34 @@ function createWorkbench(options) {
     return Boolean(win && !win.isDestroyed() && win.isVisible());
   }
 
+  function scanAndMergeProjects(options) {
+    const optsScan = options || {};
+    const rootDir = optsScan.rootDir || projectScanner.getProjectsRoot(app);
+    const res = projectScanner.scanProjectsDir(rootDir);
+    if (res.ok && optsScan.merge !== false) {
+      const cur = kanbanStore.load();
+      const merged = projectScanner.mergeScannedIntoKanban(cur, res);
+      if (merged.changed) {
+        const saved = kanbanStore.save(merged.nextData);
+        if (saved && saved.ok) cloudSync.notifyLocalChange('kanban');
+      }
+    }
+    lastAutoScanAt = Date.now();
+    return {
+      ...res,
+      rootDir,
+      kanban: kanbanStore.load(),
+    };
+  }
+
   function show() {
     const target = createWindow();
     if (!target) return false;
+    revealingCorner = false;
+    try {
+      target.setIgnoreMouseEvents(false);
+      target.setOpacity(1);
+    } catch (_) {}
     if (panelState && panelState.onTop) {
       // 面板是置顶的，工作台必须同层，否则一打开就被面板压住半个身子
       target.setAlwaysOnTop(true, 'floating');
@@ -362,11 +390,21 @@ function createWorkbench(options) {
     target.show();
     target.focus();
     notifySidebar(true);
+    if (Date.now() - lastAutoScanAt > 20000) {
+      setTimeout(() => {
+        try { scanAndMergeProjects(); } catch (_) {}
+      }, 60);
+    }
     return true;
   }
 
   function hide() {
+    revealingCorner = false;
     if (!win || win.isDestroyed()) return false;
+    try {
+      win.setIgnoreMouseEvents(false);
+      win.setOpacity(1);
+    } catch (_) {}
     win.setAlwaysOnTop(false);
     win.hide();
     notifySidebar(false);
@@ -375,6 +413,46 @@ function createWorkbench(options) {
 
   function toggle() {
     return isOpen() ? !hide() : show();
+  }
+
+  function beginCornerReveal() {
+    if (isOpen()) return false;
+    const target = createWindow();
+    if (!target) return false;
+    revealingCorner = true;
+    placeNextToPanel();
+    try {
+      target.setIgnoreMouseEvents(true);
+      target.setOpacity(0.18);
+    } catch (_) {}
+    if (panelState && panelState.onTop) {
+      target.setAlwaysOnTop(true, 'floating');
+    }
+    target.showInactive();
+    return true;
+  }
+
+  function setCornerRevealProgress(progress) {
+    if (!revealingCorner || !win || win.isDestroyed()) return;
+    const p = Math.max(0, Math.min(1, Number(progress) || 0));
+    try {
+      win.setOpacity(0.18 + 0.82 * p);
+    } catch (_) {}
+  }
+
+  function endCornerReveal(open) {
+    if (!revealingCorner) return;
+    revealingCorner = false;
+    if (!win || win.isDestroyed()) return;
+    try {
+      win.setIgnoreMouseEvents(false);
+      win.setOpacity(1);
+    } catch (_) {}
+    if (open) {
+      show();
+    } else {
+      hide();
+    }
   }
 
   /* ---------------- 与面板同步 ---------------- */
@@ -573,8 +651,100 @@ function createWorkbench(options) {
 
     ipcMain.handle('workbench:kanban-save', (_event, payload) => {
       const snap = kanbanStore.save(payload);
-      if (snap && snap.ok) cloudSync.notifyLocalChange('kanban');
+      if (snap && snap.ok) {
+        for (const proj of (snap.projects || [])) {
+          if (proj && proj.dirPath && proj.hasBridgeFile) {
+            try {
+              projectScanner.writeBridgeFile(proj);
+            } catch (_) {}
+          }
+        }
+        cloudSync.notifyLocalChange('kanban');
+      }
       return snap;
+    });
+
+    ipcMain.handle('workbench:projects-scan', (_event, options) => {
+      try {
+        return scanAndMergeProjects(options || {});
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '扫描项目目录失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:projects-pick-root', async (event) => {
+      const target = BrowserWindow.fromWebContents(event.sender);
+      const picked = await dialog.showOpenDialog(target && !target.isDestroyed() ? target : undefined, {
+        title: '选择本地 AI 项目根目录（默认 D:\\AI项目）',
+        buttonLabel: '扫描此目录',
+        defaultPath: projectScanner.getProjectsRoot(app),
+        properties: ['openDirectory'],
+      });
+      if (!picked || picked.canceled || !picked.filePaths.length) {
+        return { ok: false, canceled: true };
+      }
+      const nextRoot = projectScanner.setProjectsRoot(app, picked.filePaths[0]);
+      return scanAndMergeProjects({ rootDir: nextRoot, merge: true });
+    });
+
+    ipcMain.handle('workbench:project-init-bridge', (_event, payload) => {
+      try {
+        const req = payload || {};
+        const cur = kanbanStore.load();
+        const projects = Array.isArray(cur.projects) ? cur.projects : [];
+        let idx = projects.findIndex((p) => req.projectId && p.id === req.projectId);
+        if (idx < 0 && req.dirPath) {
+          const normTarget = path.normalize(String(req.dirPath)).toLowerCase();
+          idx = projects.findIndex((p) => p.dirPath && path.normalize(String(p.dirPath)).toLowerCase() === normTarget);
+        }
+        const targetProj = idx >= 0 ? projects[idx] : { id: req.projectId, name: req.name, dirPath: req.dirPath };
+        const dirPath = String(req.dirPath || (targetProj && targetProj.dirPath) || '').trim();
+        const writeRes = projectScanner.writeBridgeFile(targetProj, dirPath);
+        if (!writeRes.ok) return writeRes;
+
+        if (idx >= 0) {
+          projects[idx] = {
+            ...projects[idx],
+            dirPath: writeRes.dirPath,
+            bridgePath: writeRes.bridgePath,
+            hasBridgeFile: true,
+            source: projects[idx].source === 'manual' ? 'manual' : 'local-scan',
+          };
+          const saved = kanbanStore.save({ ...cur, projects });
+          if (saved && saved.ok) cloudSync.notifyLocalChange('kanban');
+        }
+        return {
+          ok: true,
+          bridgePath: writeRes.bridgePath,
+          dirPath: writeRes.dirPath,
+          kanban: kanbanStore.load(),
+        };
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '写入对接文件失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:project-open-dir', async (_event, payload) => {
+      const req = payload || {};
+      const dirPath = String(req.dirPath || '').trim();
+      const bridgePath = String(req.bridgePath || '').trim();
+      if (req.revealBridge && bridgePath && fs.existsSync(bridgePath)) {
+        try {
+          shell.showItemInFolder(bridgePath);
+          return { ok: true };
+        } catch (err) {
+          return { ok: false, error: (err && err.message) || '定位对接文件失败' };
+        }
+      }
+      if (!dirPath || !fs.existsSync(dirPath)) {
+        return { ok: false, error: '项目目录不存在' };
+      }
+      try {
+        const errMsg = await shell.openPath(dirPath);
+        return errMsg ? { ok: false, error: errMsg } : { ok: true };
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '打开目录失败' };
+      }
     });
 
     ipcMain.on('workbench:kanban-open-file', () => {
@@ -660,6 +830,9 @@ function createWorkbench(options) {
     });
 
     kanbanStore.start();
+    setTimeout(() => {
+      try { scanAndMergeProjects(); } catch (_) {}
+    }, 1200);
 
     /* ---------------- 账号与云同步 ---------------- */
 
@@ -839,6 +1012,10 @@ function createWorkbench(options) {
     hide,
     toggle,
     isOpen,
+    beginCornerReveal,
+    setCornerRevealProgress,
+    endCornerReveal,
+    scanAndMergeProjects,
     setTheme,
     registerIpc,
     destroy,

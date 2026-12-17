@@ -100,6 +100,7 @@ function normalizeReport(raw) {
 function normalizeTask(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const statusRaw = String(src.status || '').trim();
+  const resolvedStatus = VALID_TASK_STATUSES.has(statusRaw) ? statusRaw : (src.done ? 'done' : 'todo');
   const toneRaw = String(src.tone || '').trim();
   const prioRaw = String(src.priority || '').trim();
   const inferredPrio = toneRaw === 'red' || toneRaw === 'warn' ? 'high' : 'normal';
@@ -110,7 +111,7 @@ function normalizeTask(raw) {
     id: String(src.id || '').trim() || makeCardId(),
     title: String(src.title || '').trim() || '未命名任务',
     desc: String(src.desc || '').trim(),
-    status: VALID_TASK_STATUSES.has(statusRaw) ? statusRaw : 'todo',
+    status: resolvedStatus,
     projectId: String(src.projectId || '').trim(),
     priority: VALID_PRIORITIES.has(prioRaw) ? prioRaw : inferredPrio,
     tag: String(src.tag || '').trim(),
@@ -148,6 +149,10 @@ function normalizeProject(raw) {
     nextStep: String(src.nextStep || '').trim(),
     blocker: String(src.blocker || '').trim(),
     updatedAt: String(src.updatedAt || '').trim() || new Date().toISOString().slice(0, 10),
+    dirPath: String(src.dirPath || '').trim(),
+    bridgePath: String(src.bridgePath || '').trim(),
+    hasBridgeFile: Boolean(src.hasBridgeFile),
+    source: src.source === 'local-scan' ? 'local-scan' : 'manual',
     subtasks: toSubtasks(src.subtasks),
     reports: toReports(src.reports),
   };

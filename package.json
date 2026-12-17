@@ -1,6 +1,6 @@
 {
   "name": "deepseek-floatball",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "description": "隐藏式个人助手（集成 DeepSeek / 豆包 / 千问 与云同步个人工作台）",
   "main": "src/main/index.js",
   "author": {

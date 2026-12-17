@@ -185,7 +185,8 @@ function createWindows(options = {}) {
    * 极简模式：悬浮球彻底不出现（连贴边小标也没有），
    * 对话改由「鼠标从屏幕某个角往外拖」拉出来。
    */
-  let minimalMode = false;
+  // v2.1.0 起已彻底移除桌面悬浮球，始终保持隐藏
+  let minimalMode = true;
   /** 从哪个角拖出：bottom-left / bottom-right / top-left / top-right */
   let revealCorner = CORNER_DEFAULT;
   /** 角落拖出的动画状态：{ target, origin, maxR } 与当前进度 0~1 */
@@ -1127,6 +1128,12 @@ function createWindows(options = {}) {
       };
     }
 
+    if (!ballWindow || ballWindow.isDestroyed()) {
+      const x = Math.round(workArea.x + workArea.width - width - 28);
+      const y = Math.round(workArea.y + Math.max(24, Math.floor((workArea.height - height) / 2)));
+      return { x: Math.max(workArea.x, x), y, width, height };
+    }
+
     const pos = geo.panelPosition(ballRect(), workArea, { width, height });
     return { x: pos.x, y: pos.y, width, height };
   }
@@ -1620,27 +1627,12 @@ function createWindows(options = {}) {
    * 只看一个开关，不再和「面板展开临时收球」的 suppress 状态纠缠，
    * 否则关掉面板时球又会被 unsuppressBall 放回来。
    */
-  function setMinimalMode(on) {
-    minimalMode = Boolean(on);
-    if (minimalMode) {
-      cancelEdgeHide();
-      hideTab();
-      if (ballWindow && !ballWindow.isDestroyed() && ballWindow.isVisible()) ballWindow.hide();
-    } else {
-      // 之前收在边上的话，先复位（restoreBall 内部会 show），否则球会停在屏幕外
-      if (hiddenEdge) restoreBall(false);
-      if (
-        ballWindow &&
-        !ballWindow.isDestroyed() &&
-        !ballSuppressed &&
-        !isPanelVisible() &&
-        !isMainVisible() &&
-        !ballWindow.isVisible()
-      ) {
-        ballWindow.showInactive();
-      }
-    }
-    return minimalMode;
+  function setMinimalMode() {
+    minimalMode = true;
+    cancelEdgeHide();
+    hideTab();
+    if (ballWindow && !ballWindow.isDestroyed() && ballWindow.isVisible()) ballWindow.hide();
+    return true;
   }
 
   function isMinimalMode() {
