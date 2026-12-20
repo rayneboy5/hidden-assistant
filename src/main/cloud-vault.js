@@ -93,6 +93,7 @@ function defaultVault() {
       kanban: true,
       workbenchState: true,
       kb: false, // 默认关闭：保护可能含公司内部文档的知识库目录
+      vault: true, // 默认开启：仅同步主密码 AES-256-GCM 密文信封（零知识）
     },
     autoSync: {
       onStartup: true,
@@ -159,6 +160,7 @@ function normalizeVault(raw) {
       kanban: scopes.kanban !== false,
       workbenchState: scopes.workbenchState !== false,
       kb: Boolean(scopes.kb),
+      vault: scopes.vault !== false,
     },
     autoSync: {
       onStartup: auto.onStartup !== false,

@@ -349,7 +349,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--brand); }
 .m-tabbar {
   flex: 0 0 auto;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
   background: var(--surface);
   border-top: 1px solid var(--line);
@@ -490,3 +490,24 @@ input:focus, select:focus, textarea:focus { border-color: var(--brand); }
 .m-toast.is-show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
 .m-empty { text-align: center; color: var(--ink-3); font-size: 12.5px; padding: 18px 8px; margin: 0; }
+
+/* 手机端零知识加密密码本 */
+.m-vault-gate { display: flex; flex-direction: column; gap: 10px; }
+.m-vault-gate h3 { margin: 0; font-size: 16px; }
+.m-vault-bar { display: flex; gap: 8px; margin-bottom: 6px; }
+.m-vault-bar input { flex: 1; min-width: 0; }
+.m-vault-hint { font-size: 11.5px; margin-bottom: 10px; }
+.m-vault-card { display: flex; flex-direction: column; gap: 8px; }
+.m-vault-row {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12.5px; background: rgba(127,127,127,0.08);
+  border-radius: 8px; padding: 6px 8px;
+}
+.m-vault-row span:first-child { color: var(--ink-3); flex-shrink: 0; }
+.m-vault-mono {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.m-vault-pwd-row { display: flex; gap: 8px; align-items: center; }
+.m-vault-pwd-row input { flex: 1; min-width: 0; }
+.m-vault-actions { display: flex; gap: 6px; justify-content: flex-end; }

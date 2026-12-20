@@ -3044,3 +3044,246 @@ svg { display: block; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ── 零知识加密密码本 ─────────────────────────────────── */
+.rail-vault-dot {
+  margin-left: auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+.rail-vault-dot.is-unlocked {
+  background: #10b981;
+  opacity: 1;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+}
+
+.vault-gate {
+  max-width: 540px;
+  margin: 26px auto;
+  padding: 28px 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+.vault-gate-icon {
+  width: 54px;
+  height: 54px;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(47, 111, 237, 0.12);
+  color: var(--accent, #2f6fed);
+}
+.vault-gate-icon--locked {
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+}
+.vault-gate-icon svg {
+  width: 28px;
+  height: 28px;
+}
+.vault-gate h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.vault-gate-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink-2, var(--ink-3));
+}
+.vault-warn-box {
+  width: 100%;
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  background: rgba(217, 119, 6, 0.08);
+  color: #92400e;
+}
+body[data-theme="dark"] .vault-warn-box {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.12);
+}
+.vault-gate-form {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+.vault-gate-form input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong, var(--line));
+  background: var(--surface-soft, var(--surface));
+  color: var(--ink);
+  font-size: 13.5px;
+}
+.vault-gate-alt {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin-top: 4px;
+}
+
+.vault-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.vault-search {
+  width: 100%;
+}
+.vault-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vault-meta-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-bottom: 12px;
+}
+.vault-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 12px;
+}
+.vault-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+}
+.vault-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vault-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 620;
+  font-size: 14px;
+  color: var(--ink);
+}
+.vault-fav-btn {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--ink-3);
+  padding: 0 2px;
+}
+.vault-fav-btn.is-on {
+  color: #eab308;
+}
+.vault-cat-pill {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong, var(--line));
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.vault-field-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  background: var(--surface-soft, rgba(127, 127, 127, 0.06));
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+.vault-field-lbl {
+  color: var(--ink-3);
+  flex-shrink: 0;
+  width: 34px;
+}
+.vault-field-val {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vault-mini-btn {
+  border: 1px solid var(--line-strong, var(--line));
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 6px;
+  font-size: 11.5px;
+  padding: 2px 7px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.vault-mini-btn:hover {
+  border-color: var(--accent, #2f6fed);
+  color: var(--accent, #2f6fed);
+}
+.vault-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.vault-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.vault-url-link {
+  font-size: 12px;
+  color: var(--accent, #2f6fed);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vault-pwd-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.vault-pwd-row input {
+  flex: 1;
+  min-width: 0;
+}
+.kb-form-grid--2 {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 10px;
+}

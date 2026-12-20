@@ -5,12 +5,12 @@
   "name": "个人工作台项目看板（隐藏式个人助手）",
   "status": "进行中",
   "progressMode": "subtasks",
-  "progress": 86,
-  "stage": "v2.2.0 已上线：项目卡片直通跨电脑 Gitee 私有云同步、四 Agent 交接词与安全门禁一键隔离",
-  "summary": "无需另开独立同步工具，直接在工作台「项目」卡片一键上传/拉取 Gitee 私有库、自动建库、复制/导入四端 AI 交接词并创建本地 ZIP 快照备份。",
-  "nextStep": "重启本机隐藏式个人助手验证卡片一键上传，并在另外两台电脑拉取接力",
+  "progress": 88,
+  "stage": "v2.3.0 已上线：工作台与手机端新增零知识 AES-256-GCM 加密密码本（支持 Supabase scope=vault 密文互通）",
+  "summary": "无需另开独立同步工具，直接在工作台「项目」卡片一键上传/拉取 Gitee 私有库、自动建库、复制/导入四端 AI 交接词；并内置零知识加密密码本，主密码绝不落盘或上云。",
+  "nextStep": "重启本机隐藏式个人助手创建主密码试用密码本；如需发版到 GitHub 可运行 push-to-github.bat 推送 v2.3.0",
   "blocker": "",
-  "updatedAt": "2026-12-19",
+  "updatedAt": "2026-12-20",
   "owner": "saint",
   "subtasks": [
     { "id": "sub-1", "title": "更名为隐藏式个人助手并拆分任务看板与项目数据模型（Schema v3）", "done": true, "status": "done" },
@@ -19,7 +19,8 @@
     { "id": "sub-4", "title": "任务编辑、已完成备注与截图附件（v2.0.2）及源码迁入 D:\\AI项目\\隐形工作台", "done": true, "status": "done" },
     { "id": "sub-5", "title": "v2.1.0 移除悬浮球、边角直开工作台、项目目录自动扫描与对接文件联动", "done": true, "status": "done" },
     { "id": "sub-6", "title": "v2.2.0 项目卡片直通 Gitee 私有云双向同步、四 Agent 交接与安全门禁一键隔离", "done": true, "status": "done" },
-    { "id": "sub-7", "title": "在办公电脑/云电脑/家里电脑三端实测跨机一键拉取与交接闭环", "done": false, "status": "doing" }
+    { "id": "sub-7", "title": "在办公电脑/云电脑/家里电脑三端实测跨机一键拉取与交接闭环", "done": false, "status": "doing" },
+    { "id": "sub-8", "title": "v2.3.0 新增桌面与手机端互通的零知识 AES-256-GCM 加密密码本", "done": true, "status": "done" }
   ],
   "reports": [
     { "id": "rep-1", "title": "项目说明文档 (README)", "path": "README.md" },

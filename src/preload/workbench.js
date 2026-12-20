@@ -124,4 +124,21 @@ contextBridge.exposeInMainWorld('saintWorkbench', {
   onCloudUpdate: (callback) => {
     ipcRenderer.on('workbench:cloud-update', (_event, payload) => callback(payload));
   },
+
+  /* ---- 零知识加密密码本 ---- */
+  vaultStatus: () => ipcRenderer.invoke('workbench:vault-status'),
+  vaultInit: (masterPassword) => ipcRenderer.invoke('workbench:vault-init', masterPassword),
+  vaultUnlock: (masterPassword) => ipcRenderer.invoke('workbench:vault-unlock', masterPassword),
+  vaultLock: () => ipcRenderer.invoke('workbench:vault-lock'),
+  vaultSaveEntry: (entry) => ipcRenderer.invoke('workbench:vault-save-entry', entry),
+  vaultDeleteEntry: (id) => ipcRenderer.invoke('workbench:vault-delete-entry', id),
+  vaultChangePassword: (payload) => ipcRenderer.invoke('workbench:vault-change-password', payload),
+  vaultSetAutoLock: (minutes) => ipcRenderer.invoke('workbench:vault-set-autolock', minutes),
+  vaultGeneratePassword: (opts) => ipcRenderer.invoke('workbench:vault-generate-password', opts || {}),
+  vaultCopySecret: (text) => ipcRenderer.invoke('workbench:vault-copy-secret', text),
+  vaultExport: () => ipcRenderer.invoke('workbench:vault-export'),
+  vaultImport: () => ipcRenderer.invoke('workbench:vault-import'),
+  onVaultLocked: (callback) => {
+    ipcRenderer.on('workbench:vault-locked', (_event, payload) => callback(payload || {}));
+  },
 });

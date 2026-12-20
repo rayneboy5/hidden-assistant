@@ -12,7 +12,7 @@ Unicode true
 
 !define APP_NAME      "隐藏式个人助手"
 !define APP_DISPLAY   "隐藏式个人助手"
-!define APP_VERSION   "2.2.0"
+!define APP_VERSION   "2.3.0"
 !define APP_PUBLISHER "saint"
 !define APP_EXE       "隐藏式个人助手.exe"
 !define APP_ID        "deepseek-floatball"

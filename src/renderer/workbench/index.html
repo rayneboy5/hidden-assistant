@@ -53,6 +53,11 @@
           <span>云同步</span>
           <em class="rail-cloud-dot" id="rail-cloud-dot" title="当前模式"></em>
         </button>
+        <button class="rail-btn" data-view="vault">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.2" y="9" width="11.6" height="7.6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6.8 9V6.8a3.2 3.2 0 1 1 6.4 0V9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="10" cy="12.8" r="1.1" fill="currentColor"/></svg>
+          <span>密码本</span>
+          <em class="rail-vault-dot" id="rail-vault-dot" title="锁定状态"></em>
+        </button>
       </nav>
 
       <div class="rail-foot">
@@ -753,6 +758,10 @@
                     <input type="checkbox" id="sync-scope-kb" />
                     <span><b>知识库笔记</b>（<code>.md / .txt</code>；同步前请确认不含公司内部资料，建议开启加密）</span>
                   </label>
+                  <label class="cloud-check-item">
+                    <input type="checkbox" id="sync-scope-vault" checked />
+                    <span><b>加密密码本</b>（<code>scope=vault</code>；始终仅上传主密码 AES-256-GCM 密文信封）</span>
+                  </label>
                 </div>
 
                 <div class="cloud-divider"></div>
@@ -808,6 +817,88 @@
               <div class="cloud-last-summary" id="cloud-last-summary">尚未同步</div>
               <div class="cloud-log-list" id="cloud-log-list"></div>
             </article>
+          </div>
+        </section>
+
+        <!-- 零知识加密密码本 -->
+        <section class="view" data-scene="vault">
+          <div class="view-head view-head--row">
+            <div>
+              <h1>密码本</h1>
+              <p>零知识 AES-256-GCM 加密 · 密文隔离存于系统用户目录 · 主密码绝不落盘、绝不上传云端。</p>
+            </div>
+            <div class="rem-actions" id="vault-head-actions" hidden>
+              <select class="setting-select" id="vault-autolock-select" title="空闲自动上锁时长">
+                <option value="1">1 分钟自动锁</option>
+                <option value="5" selected>5 分钟自动锁</option>
+                <option value="15">15 分钟自动锁</option>
+                <option value="30">30 分钟自动锁</option>
+              </select>
+              <button class="ghost-btn" id="btn-vault-export" type="button">导出密文</button>
+              <button class="ghost-btn" id="btn-vault-passwd" type="button">改主密码</button>
+              <button class="ghost-btn" id="btn-vault-lock" type="button">立即上锁</button>
+              <button class="primary-btn" id="btn-vault-new" type="button">新增账号</button>
+            </div>
+          </div>
+
+          <!-- 状态 1：首次创建 -->
+          <div class="card vault-gate" id="vault-setup-view" hidden>
+            <div class="vault-gate-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="16" r="1.4" fill="currentColor"/></svg>
+            </div>
+            <h2>创建你的专属加密密码本</h2>
+            <p class="vault-gate-desc">使用 PBKDF2-SHA256（20 万次迭代）+ AES-256-GCM 在本机加密后才落盘或上云。即使 GitHub 开源、他人拷走文件或查看数据库，没有主密码都无法解密。</p>
+            <div class="vault-warn-box">
+              <strong>重要提示：</strong>软件和云端都不保存主密码，因此<strong>没有任何“忘记密码重置”功能</strong>。请设置自己牢记的长口令并离线备份。
+            </div>
+            <form class="vault-gate-form" id="vault-setup-form">
+              <input id="vault-setup-pwd" type="password" placeholder="设置主密码（至少 6 位，建议含字母+数字+符号）" minlength="6" autocomplete="new-password" required />
+              <input id="vault-setup-pwd2" type="password" placeholder="再次输入主密码确认" minlength="6" autocomplete="new-password" required />
+              <button class="primary-btn" type="submit">创建并解锁密码本</button>
+            </form>
+            <div class="vault-gate-alt">
+              <button class="ghost-btn" id="btn-vault-pull-cloud-init" type="button">从云端拉取已有密码本</button>
+              <button class="ghost-btn" id="btn-vault-import-init" type="button">导入加密备份 (.enc.json)</button>
+            </div>
+          </div>
+
+          <!-- 状态 2：锁定态 -->
+          <div class="card vault-gate" id="vault-lock-view" hidden>
+            <div class="vault-gate-icon vault-gate-icon--locked">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="16" r="1.4" fill="currentColor"/></svg>
+            </div>
+            <h2>密码本已锁定</h2>
+            <p class="vault-gate-desc" id="vault-lock-meta">密文已安全存储于本机，输入主密码即可解密查看。</p>
+            <form class="vault-gate-form" id="vault-unlock-form">
+              <input id="vault-unlock-pwd" type="password" placeholder="输入主密码解锁…" autocomplete="current-password" required />
+              <button class="primary-btn" type="submit">解锁密码本</button>
+            </form>
+            <div class="vault-gate-alt">
+              <button class="ghost-btn" id="btn-vault-pull-cloud" type="button">从云端拉取最新密文</button>
+              <button class="ghost-btn" id="btn-vault-import-lock" type="button">导入加密备份</button>
+            </div>
+          </div>
+
+          <!-- 状态 3：解锁态 -->
+          <div id="vault-unlocked-view" hidden>
+            <div class="vault-toolbar">
+              <input class="kb-search vault-search" id="vault-search" type="search" placeholder="搜索平台、网址、账号或备注…" />
+              <div class="vault-cats" id="vault-cats">
+                <button class="rem-tab is-on" data-vault-cat="ALL" type="button">全部</button>
+                <button class="rem-tab" data-vault-cat="FAV" type="button">★ 星标</button>
+                <button class="rem-tab" data-vault-cat="工作系统" type="button">工作系统</button>
+                <button class="rem-tab" data-vault-cat="个人账号" type="button">个人账号</button>
+                <button class="rem-tab" data-vault-cat="邮箱" type="button">邮箱</button>
+                <button class="rem-tab" data-vault-cat="开发工具" type="button">开发工具</button>
+                <button class="rem-tab" data-vault-cat="服务器" type="button">服务器</button>
+                <button class="rem-tab" data-vault-cat="其他" type="button">其他</button>
+              </div>
+            </div>
+            <div class="vault-meta-strip">
+              <span id="vault-count-text">0 条账号</span>
+              <span>提示：复制密码后 20 秒自动清空剪贴板；隐藏或关闭工作台立即自动上锁。</span>
+            </div>
+            <div class="vault-list" id="vault-list"></div>
           </div>
         </section>
 
@@ -1181,6 +1272,92 @@
           </div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- 密码本：新增 / 编辑条目弹层 -->
+  <div class="kte-modal" id="vault-entry-modal" hidden>
+    <div class="kte-modal-card">
+      <header class="card-head">
+        <h2 id="ve-modal-title">新增账号</h2>
+        <button class="ghost-btn" id="btn-ve-close" type="button">关闭</button>
+      </header>
+      <form class="cloud-form" id="vault-entry-form">
+        <div class="kb-form-grid kb-form-grid--2">
+          <label class="cloud-field">
+            <span>平台 / 名称 *</span>
+            <input id="ve-title" type="text" placeholder="例如 GitHub / 蔚来 Portal" maxlength="80" required />
+          </label>
+          <label class="cloud-field">
+            <span>分类</span>
+            <select id="ve-category" class="setting-select">
+              <option value="工作系统">工作系统</option>
+              <option value="个人账号">个人账号</option>
+              <option value="邮箱">邮箱</option>
+              <option value="开发工具">开发工具</option>
+              <option value="服务器">服务器</option>
+              <option value="其他">其他</option>
+            </select>
+          </label>
+        </div>
+        <label class="cloud-field">
+          <span>登录网址（选填）</span>
+          <input id="ve-url" type="text" placeholder="https://..." maxlength="300" />
+        </label>
+        <label class="cloud-field">
+          <span>账号 / 用户名 / 邮箱</span>
+          <input id="ve-username" type="text" placeholder="账号或邮箱" maxlength="160" autocomplete="off" />
+        </label>
+        <label class="cloud-field">
+          <span>密码</span>
+          <div class="vault-pwd-row">
+            <input id="ve-password" type="password" placeholder="输入或点右侧生成强密码" maxlength="500" autocomplete="new-password" />
+            <button class="ghost-btn" id="btn-ve-eye" type="button">显示</button>
+            <button class="ghost-btn" id="btn-ve-gen" type="button">随机生成</button>
+          </div>
+        </label>
+        <label class="cloud-field">
+          <span>备注（选填，例如安全问题、绑定手机）</span>
+          <textarea id="ve-note" class="kte-textarea" rows="3" placeholder="记录补充信息（全程加密保存）…" maxlength="1000"></textarea>
+        </label>
+        <label class="cloud-check-item">
+          <input type="checkbox" id="ve-favorite" />
+          <span>标星置顶常用账号</span>
+        </label>
+        <div class="cloud-btn-row">
+          <button class="ghost-btn" id="btn-ve-cancel" type="button">取消</button>
+          <button class="primary-btn" type="submit">加密保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 密码本：修改主密码弹层 -->
+  <div class="kte-modal" id="vault-passwd-modal" hidden>
+    <div class="kte-modal-card">
+      <header class="card-head">
+        <h2>修改主密码</h2>
+        <button class="ghost-btn" id="btn-vp-close" type="button">关闭</button>
+      </header>
+      <form class="cloud-form" id="vault-passwd-form">
+        <p class="vault-gate-desc">修改主密码会用新密钥重新加密全部条目（并自动在 sync-conflicts 保留一份旧密文备份）。如果已开启云同步，修改后请确保手机端也输入新主密码解锁。</p>
+        <label class="cloud-field">
+          <span>当前主密码</span>
+          <input id="vp-old" type="password" autocomplete="current-password" required />
+        </label>
+        <label class="cloud-field">
+          <span>新主密码（至少 6 位）</span>
+          <input id="vp-new" type="password" minlength="6" autocomplete="new-password" required />
+        </label>
+        <label class="cloud-field">
+          <span>确认新主密码</span>
+          <input id="vp-new2" type="password" minlength="6" autocomplete="new-password" required />
+        </label>
+        <div class="cloud-btn-row">
+          <button class="ghost-btn" id="btn-vp-cancel" type="button">取消</button>
+          <button class="primary-btn" type="submit">确认修改并重加密</button>
+        </div>
+      </form>
     </div>
   </div>
 

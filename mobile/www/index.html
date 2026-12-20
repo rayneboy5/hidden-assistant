@@ -233,6 +233,50 @@
           <div class="m-logs" id="m-logs"></div>
         </div>
       </section>
+
+      <!-- 5. 零知识加密密码本 -->
+      <section class="m-view" data-tab="vault">
+        <div class="m-row-head">
+          <div>
+            <h2>加密密码本</h2>
+            <p class="m-muted">AES-256-GCM 零知识加密 · 与电脑端密文互通</p>
+          </div>
+          <button class="m-btn m-btn--primary" id="m-v-btn-new" type="button" hidden>新增</button>
+        </div>
+
+        <!-- 首次创建态 -->
+        <div class="m-card m-vault-gate" id="m-v-setup" hidden>
+          <h3>创建加密密码本</h3>
+          <p class="m-muted">主密码绝不保存、不上传云端，遗忘无法找回。如果已在电脑端创建过密码本，请先点下方「从云端拉取」。</p>
+          <form class="m-form" id="m-v-setup-form">
+            <input id="m-v-setup-pwd" type="password" placeholder="设置主密码（至少 6 位）" minlength="6" autocomplete="new-password" required />
+            <input id="m-v-setup-pwd2" type="password" placeholder="确认主密码" minlength="6" autocomplete="new-password" required />
+            <button class="m-btn m-btn--primary m-btn--full" type="submit">创建并解锁</button>
+          </form>
+          <button class="m-btn m-btn--full" id="m-v-pull-init" type="button">从云端拉取已有密文</button>
+        </div>
+
+        <!-- 锁定态 -->
+        <div class="m-card m-vault-gate" id="m-v-lock" hidden>
+          <h3>密码本已锁定</h3>
+          <p class="m-muted" id="m-v-lock-meta">密文已保存在本机，输入主密码即可解密查看。</p>
+          <form class="m-form" id="m-v-unlock-form">
+            <input id="m-v-unlock-pwd" type="password" placeholder="输入主密码解锁…" autocomplete="current-password" required />
+            <button class="m-btn m-btn--primary m-btn--full" type="submit">解锁查看</button>
+          </form>
+          <button class="m-btn m-btn--full" id="m-v-pull-lock" type="button">同步云端最新密文</button>
+        </div>
+
+        <!-- 解锁态 -->
+        <div id="m-v-unlocked" hidden>
+          <div class="m-vault-bar">
+            <input id="m-v-search" type="search" placeholder="搜索平台、账号或备注…" />
+            <button class="m-btn" id="m-v-btn-lock" type="button">上锁</button>
+          </div>
+          <div class="m-muted m-vault-hint" id="m-v-count">0 条账号 · 切后台或 5 分钟无操作自动上锁</div>
+          <div class="m-stack" id="m-v-list"></div>
+        </div>
+      </section>
     </main>
 
     <!-- 底部导航 -->
@@ -252,6 +296,10 @@
       <button data-nav="cloud" type="button">
         <svg viewBox="0 0 20 20"><path d="M6.2 15.2h8.1a3.1 3.1 0 0 0 .3-6.2 4.5 4.5 0 0 0-8.6-1A3.4 3.4 0 0 0 6.2 15.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
         <span>云同步</span>
+      </button>
+      <button data-nav="vault" type="button">
+        <svg viewBox="0 0 20 20"><rect x="4.2" y="9" width="11.6" height="7.6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6.8 9V6.8a3.2 3.2 0 1 1 6.4 0V9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="10" cy="12.8" r="1.1" fill="currentColor"/></svg>
+        <span>密码本</span>
       </button>
     </nav>
   </div>
@@ -337,6 +385,39 @@
         <input id="m-te-file" type="file" accept="image/*" multiple hidden />
         <div class="m-attach-grid" id="m-te-attach-grid"></div>
         <button class="m-btn m-btn--primary m-btn--full" type="submit">保存修改</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 密码本条目编辑弹层 -->
+  <div class="m-modal" id="m-vault-modal" hidden>
+    <div class="m-modal-sheet">
+      <div class="m-modal-head">
+        <strong id="m-ve-head">新增账号</strong>
+        <button class="m-btn" id="m-ve-close" type="button">关闭</button>
+      </div>
+      <form class="m-modal-body" id="m-ve-form">
+        <input id="m-ve-title" type="text" placeholder="平台 / 名称（必填）" maxlength="80" required />
+        <select id="m-ve-cat">
+          <option value="工作系统">工作系统</option>
+          <option value="个人账号">个人账号</option>
+          <option value="邮箱">邮箱</option>
+          <option value="开发工具">开发工具</option>
+          <option value="服务器">服务器</option>
+          <option value="其他">其他</option>
+        </select>
+        <input id="m-ve-url" type="text" placeholder="登录网址（选填）" maxlength="300" />
+        <input id="m-ve-user" type="text" placeholder="账号 / 用户名 / 邮箱" maxlength="160" autocomplete="off" />
+        <div class="m-vault-pwd-row">
+          <input id="m-ve-pwd" type="password" placeholder="密码" maxlength="500" autocomplete="new-password" />
+          <button class="m-btn" id="m-ve-gen" type="button">随机</button>
+        </div>
+        <textarea id="m-ve-note" class="m-note" rows="3" placeholder="备注（全程加密）…" maxlength="1000"></textarea>
+        <label class="m-link-toggle">
+          <input id="m-ve-fav" type="checkbox" />
+          <span>星标置顶</span>
+        </label>
+        <button class="m-btn m-btn--primary m-btn--full" type="submit">加密保存</button>
       </form>
     </div>
   </div>

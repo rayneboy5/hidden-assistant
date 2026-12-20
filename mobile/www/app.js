@@ -617,6 +617,13 @@ async function syncWithSupabase(direction = 'both', silent = false) {
     msg = acts.length ? `已同步：${acts.join(' + ')}` : '云端与本机数据一致';
   }
 
+  try {
+    const vMsg = await syncVaultWithSupabase(token, direction);
+    if (vMsg) msg = msg ? `${msg} · ${vMsg}` : vMsg;
+  } catch (vErr) {
+    addLog('error', `密码本同步失败：${vErr.message}`);
+  }
+
   cloud.lastSyncAt = new Date().toISOString();
   addLog('info', msg);
   if (!silent) toast(msg);
@@ -887,10 +894,11 @@ function renderAll() {
 
 function switchTab(tab) {
   activeTab = tab;
-  const titles = { kanban: '任务看板', projects: '项目管理', home: '个人工作台', cloud: '账号与云同步' };
+  const titles = { kanban: '任务看板', projects: '项目管理', home: '个人工作台', cloud: '账号与云同步', vault: '加密密码本' };
   el.subTitle.textContent = titles[tab] || '隐藏式个人助手';
   $$('.m-view').forEach((v) => v.classList.toggle('is-active', v.dataset.tab === tab));
   el.tabbar.querySelectorAll('[data-nav]').forEach((b) => b.classList.toggle('is-on', b.dataset.nav === tab));
+  if (tab === 'vault') renderMobileVault();
 }
 
 /* ---------------- 事件 ---------------- */
@@ -1469,9 +1477,437 @@ el.btnTheme.addEventListener('click', () => {
   saveStateLocal();
 });
 
+/* ---------------- 手机端零知识加密密码本（saint-password-vault/v1，与桌面端互通） ---------------- */
+
+const M_VAULT_STORAGE_KEY = 'ha.mobile.vault.enc.v1';
+const M_VAULT_SCHEMA = 'saint-password-vault/v1';
+const M_VAULT_ITER = 200000;
+
+let mvKey = null; // CryptoKey (内存持有，上锁清空)
+let mvSaltB64 = '';
+let mvIter = M_VAULT_ITER;
+let mvEntries = null;
+let mvEditingId = null;
+let mvLockTimer = null;
+const mvRevealed = new Set();
+
+function isValidVaultEnv(obj) {
+  return Boolean(
+    obj &&
+      typeof obj === 'object' &&
+      obj.schema === M_VAULT_SCHEMA &&
+      obj.kdf === 'pbkdf2-sha256' &&
+      obj.alg === 'aes-256-gcm' &&
+      obj.salt &&
+      obj.iv &&
+      obj.tag &&
+      typeof obj.data === 'string'
+  );
+}
+
+function readLocalVaultEnv() {
+  try {
+    const raw = localStorage.getItem(M_VAULT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return isValidVaultEnv(parsed) ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeLocalVaultEnv(env) {
+  localStorage.setItem(M_VAULT_STORAGE_KEY, JSON.stringify(env));
+}
+
+async function deriveVaultKey(passphrase, saltBytes, iter) {
+  const rawKey = await window.crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(passphrase),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return window.crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: saltBytes, iterations: iter, hash: 'SHA-256' },
+    rawKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function encryptVaultWithKey(key, saltB64, iter, entries) {
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const updatedAt = new Date().toISOString();
+  const plainBytes = new TextEncoder().encode(JSON.stringify({ version: 1, updatedAt, entries }));
+  const cipherAll = new Uint8Array(
+    await window.crypto.subtle.encrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, plainBytes)
+  );
+  const ct = cipherAll.subarray(0, cipherAll.length - 16);
+  const tag = cipherAll.subarray(cipherAll.length - 16);
+  return {
+    schema: M_VAULT_SCHEMA,
+    kdf: 'pbkdf2-sha256',
+    iter,
+    alg: 'aes-256-gcm',
+    salt: saltB64,
+    iv: bufToB64(iv),
+    tag: bufToB64(tag),
+    data: bufToB64(ct),
+    entryCount: entries.length,
+    updatedAt,
+  };
+}
+
+async function decryptVaultWithKey(key, env) {
+  const iv = b64ToBuf(env.iv);
+  const ct = b64ToBuf(env.data);
+  const tag = b64ToBuf(env.tag);
+  const combined = new Uint8Array(ct.length + tag.length);
+  combined.set(ct, 0);
+  combined.set(tag, ct.length);
+  const plainBuf = await window.crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv, tagLength: 128 },
+    key,
+    combined
+  );
+  return JSON.parse(new TextDecoder().decode(plainBuf));
+}
+
+function scheduleMobileVaultLock() {
+  if (mvLockTimer) clearTimeout(mvLockTimer);
+  if (!mvKey) return;
+  mvLockTimer = setTimeout(() => {
+    lockMobileVault('空闲超时已自动上锁');
+  }, 5 * 60 * 1000);
+}
+
+function lockMobileVault(toastMsg = '') {
+  if (mvLockTimer) {
+    clearTimeout(mvLockTimer);
+    mvLockTimer = null;
+  }
+  const had = Boolean(mvKey);
+  mvKey = null;
+  mvSaltB64 = '';
+  mvEntries = null;
+  mvEditingId = null;
+  mvRevealed.clear();
+  const modal = $('#m-vault-modal');
+  if (modal) modal.hidden = true;
+  const uPwd = $('#m-v-unlock-pwd');
+  if (uPwd) uPwd.value = '';
+  renderMobileVault();
+  if (had && toastMsg) toast(toastMsg);
+}
+
+async function syncVaultWithSupabase(token, direction) {
+  const uid = cloud.user && cloud.user.id;
+  if (!uid || !token) return '';
+  const localEnv = readLocalVaultEnv();
+  const rows = await sbFetch(`/rest/v1/workbench_snapshots?user_id=eq.${encodeURIComponent(uid)}&scope=eq.vault&select=*`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const remoteRow = Array.isArray(rows) && rows.length ? rows[0] : null;
+  const remoteEnv = remoteRow && isValidVaultEnv(remoteRow.payload) ? remoteRow.payload : null;
+
+  const pushEnv = async (env) => {
+    const hash = await sha256Hex(`${env.data}|${env.tag}`);
+    await sbFetch('/rest/v1/workbench_snapshots?on_conflict=user_id,scope', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify({
+        user_id: uid,
+        scope: 'vault',
+        payload: env,
+        content_hash: hash,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+  };
+
+  if (direction === 'pull') {
+    if (!remoteEnv) return '';
+    writeLocalVaultEnv(remoteEnv);
+    lockMobileVault('已拉取云端新密文，请重新解锁');
+    return '拉取密码本密文';
+  }
+  if (direction === 'push') {
+    if (!localEnv) return '';
+    await pushEnv(localEnv);
+    return '上传密码本密文';
+  }
+  if (!localEnv && !remoteEnv) return '';
+  if (!localEnv && remoteEnv) {
+    writeLocalVaultEnv(remoteEnv);
+    renderMobileVault();
+    return '拉取密码本密文';
+  }
+  if (localEnv && !remoteEnv) {
+    await pushEnv(localEnv);
+    return '上传密码本密文';
+  }
+  if (localEnv.data === remoteEnv.data && localEnv.tag === remoteEnv.tag) return '';
+  const lt = Date.parse(localEnv.updatedAt || '') || 0;
+  const rt = Date.parse(remoteEnv.updatedAt || '') || 0;
+  if (rt > lt) {
+    writeLocalVaultEnv(remoteEnv);
+    lockMobileVault('已更新云端新密文，请重新解锁');
+    return '更新密码本密文';
+  }
+  await pushEnv(localEnv);
+  return '上传密码本密文';
+}
+
+function genMobilePassword(len = 16) {
+  const chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*_-+=';
+  const arr = window.crypto.getRandomValues(new Uint8Array(len));
+  return Array.from(arr, (b) => chars[b % chars.length]).join('');
+}
+
+function renderMobileVault() {
+  const setupEl = $('#m-v-setup');
+  const lockEl = $('#m-v-lock');
+  const unlockedEl = $('#m-v-unlocked');
+  const newBtn = $('#m-v-btn-new');
+  if (!setupEl || !lockEl || !unlockedEl) return;
+
+  const env = readLocalVaultEnv();
+  const initialized = Boolean(env);
+  const unlocked = Boolean(mvKey && Array.isArray(mvEntries));
+
+  setupEl.hidden = initialized;
+  lockEl.hidden = !initialized || unlocked;
+  unlockedEl.hidden = !unlocked;
+  if (newBtn) newBtn.hidden = !unlocked;
+
+  if (initialized && !unlocked) {
+    const meta = $('#m-v-lock-meta');
+    if (meta) {
+      const upd = env.updatedAt ? env.updatedAt.replace('T', ' ').slice(0, 16) : '—';
+      meta.textContent = `本地已存 ${env.entryCount || 0} 条加密账号（更新于 ${upd}）`;
+    }
+    return;
+  }
+
+  if (!unlocked) return;
+  const searchEl = $('#m-v-search');
+  const q = searchEl ? searchEl.value.trim().toLowerCase() : '';
+  const list = mvEntries
+    .filter((item) => {
+      if (!q) return true;
+      return `${item.title || ''} ${item.url || ''} ${item.username || ''} ${item.note || ''} ${item.category || ''}`.toLowerCase().includes(q);
+    })
+    .sort((a, b) => (Boolean(a.favorite) !== Boolean(b.favorite) ? (a.favorite ? -1 : 1) : String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))));
+
+  const cntEl = $('#m-v-count');
+  if (cntEl) cntEl.textContent = `共 ${mvEntries.length} 条账号 · 切后台或 5 分钟自动上锁`;
+  const listEl = $('#m-v-list');
+  if (!listEl) return;
+  if (!list.length) {
+    listEl.innerHTML = '<p class="m-empty">暂无匹配记录，点右上角「新增」添加</p>';
+    return;
+  }
+  listEl.innerHTML = list
+    .map((item) => {
+      const rev = mvRevealed.has(item.id);
+      const pwdTxt = item.password ? (rev ? item.password : '••••••••••') : '（未填）';
+      return `<div class="m-card m-vault-card">
+        <div class="m-card-head">
+          <strong>${item.favorite ? '★ ' : ''}${esc(item.title)}</strong>
+          <span class="m-badge">${esc(item.category || '其他')}</span>
+        </div>
+        <div class="m-vault-row">
+          <span>账号</span>
+          <span class="m-vault-mono">${esc(item.username || '—')}</span>
+          ${item.username ? `<button class="m-btn" type="button" data-mv-copy-user="${esc(item.id)}">复制</button>` : ''}
+        </div>
+        <div class="m-vault-row">
+          <span>密码</span>
+          <span class="m-vault-mono">${esc(pwdTxt)}</span>
+          ${item.password ? `<button class="m-btn" type="button" data-mv-eye="${esc(item.id)}">${rev ? '隐藏' : '查看'}</button>` : ''}
+          ${item.password ? `<button class="m-btn" type="button" data-mv-copy-pwd="${esc(item.id)}">复制</button>` : ''}
+        </div>
+        ${item.note ? `<div class="m-muted">${esc(item.note)}</div>` : ''}
+        <div class="m-vault-actions">
+          <button class="m-btn" type="button" data-mv-edit="${esc(item.id)}">编辑</button>
+          <button class="m-btn" type="button" data-mv-del="${esc(item.id)}">删除</button>
+        </div>
+      </div>`;
+    })
+    .join('');
+}
+
+function initMobileVault() {
+  const setupForm = $('#m-v-setup-form');
+  if (setupForm) {
+    setupForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const p1 = $('#m-v-setup-pwd').value;
+      const p2 = $('#m-v-setup-pwd2').value;
+      if (p1.length < 6) return toast('主密码至少 6 位');
+      if (p1 !== p2) return toast('两次密码不一致');
+      try {
+        const saltBytes = window.crypto.getRandomValues(new Uint8Array(16));
+        const saltB64 = bufToB64(saltBytes);
+        const key = await deriveVaultKey(p1, saltBytes, M_VAULT_ITER);
+        const env = await encryptVaultWithKey(key, saltB64, M_VAULT_ITER, []);
+        writeLocalVaultEnv(env);
+        mvKey = key;
+        mvSaltB64 = saltB64;
+        mvIter = M_VAULT_ITER;
+        mvEntries = [];
+        $('#m-v-setup-pwd').value = '';
+        $('#m-v-setup-pwd2').value = '';
+        scheduleMobileVaultLock();
+        renderMobileVault();
+        toast('密码本已创建');
+      } catch (err) {
+        toast(`创建失败：${err.message}`);
+      }
+    });
+  }
+
+  const unlockForm = $('#m-v-unlock-form');
+  if (unlockForm) {
+    unlockForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const pwd = $('#m-v-unlock-pwd').value;
+      const env = readLocalVaultEnv();
+      if (!env || !pwd) return;
+      try {
+        const iter = Number(env.iter) || M_VAULT_ITER;
+        const key = await deriveVaultKey(pwd, b64ToBuf(env.salt), iter);
+        const plain = await decryptVaultWithKey(key, env);
+        mvKey = key;
+        mvSaltB64 = env.salt;
+        mvIter = iter;
+        mvEntries = Array.isArray(plain && plain.entries) ? plain.entries : [];
+        $('#m-v-unlock-pwd').value = '';
+        scheduleMobileVaultLock();
+        renderMobileVault();
+        toast('已解锁');
+      } catch (_) {
+        toast('主密码不正确');
+      }
+    });
+  }
+
+  const pullBtnClick = () => syncWithSupabase('pull').catch((err) => toast(err.message));
+  if ($('#m-v-pull-init')) $('#m-v-pull-init').addEventListener('click', pullBtnClick);
+  if ($('#m-v-pull-lock')) $('#m-v-pull-lock').addEventListener('click', pullBtnClick);
+  if ($('#m-v-btn-lock')) $('#m-v-btn-lock').addEventListener('click', () => lockMobileVault('已上锁'));
+  if ($('#m-v-search')) $('#m-v-search').addEventListener('input', renderMobileVault);
+
+  const openModal = (item = null) => {
+    mvEditingId = item ? item.id : null;
+    $('#m-ve-head').textContent = item ? '编辑账号' : '新增账号';
+    $('#m-ve-title').value = item ? (item.title || '') : '';
+    $('#m-ve-cat').value = item ? (item.category || '工作系统') : '工作系统';
+    $('#m-ve-url').value = item ? (item.url || '') : '';
+    $('#m-ve-user').value = item ? (item.username || '') : '';
+    $('#m-ve-pwd').value = item ? (item.password || '') : '';
+    $('#m-ve-note').value = item ? (item.note || '') : '';
+    $('#m-ve-fav').checked = Boolean(item && item.favorite);
+    $('#m-vault-modal').hidden = false;
+  };
+  if ($('#m-v-btn-new')) $('#m-v-btn-new').addEventListener('click', () => openModal(null));
+  if ($('#m-ve-close')) $('#m-ve-close').addEventListener('click', () => { $('#m-vault-modal').hidden = true; });
+  if ($('#m-ve-gen')) $('#m-ve-gen').addEventListener('click', () => {
+    $('#m-ve-pwd').value = genMobilePassword(16);
+    $('#m-ve-pwd').type = 'text';
+  });
+
+  if ($('#m-ve-form')) {
+    $('#m-ve-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!mvKey || !Array.isArray(mvEntries)) return toast('请先解锁密码本');
+      const now = new Date().toISOString();
+      const idx = mvEditingId ? mvEntries.findIndex((x) => x.id === mvEditingId) : -1;
+      const entry = {
+        id: mvEditingId || `pw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        title: $('#m-ve-title').value.trim(),
+        category: $('#m-ve-cat').value || '其他',
+        url: $('#m-ve-url').value.trim(),
+        username: $('#m-ve-user').value.trim(),
+        password: $('#m-ve-pwd').value,
+        note: $('#m-ve-note').value.trim(),
+        favorite: Boolean($('#m-ve-fav').checked),
+        createdAt: idx >= 0 ? (mvEntries[idx].createdAt || now) : now,
+        updatedAt: now,
+      };
+      if (idx >= 0) mvEntries[idx] = entry;
+      else mvEntries.unshift(entry);
+      const env = await encryptVaultWithKey(mvKey, mvSaltB64, mvIter, mvEntries);
+      writeLocalVaultEnv(env);
+      $('#m-vault-modal').hidden = true;
+      scheduleMobileVaultLock();
+      renderMobileVault();
+      toast('已加密保存');
+    });
+  }
+
+  if ($('#m-v-list')) {
+    $('#m-v-list').addEventListener('click', async (e) => {
+      const eye = e.target.closest('[data-mv-eye]');
+      if (eye) {
+        const id = eye.dataset.mvEye;
+        if (mvRevealed.has(id)) mvRevealed.delete(id);
+        else mvRevealed.add(id);
+        scheduleMobileVaultLock();
+        return renderMobileVault();
+      }
+      const cu = e.target.closest('[data-mv-copy-user]');
+      if (cu) {
+        const item = mvEntries.find((x) => x.id === cu.dataset.mvCopyUser);
+        if (item && navigator.clipboard) {
+          await navigator.clipboard.writeText(item.username).catch(() => {});
+          toast('账号已复制');
+        }
+        return;
+      }
+      const cp = e.target.closest('[data-mv-copy-pwd]');
+      if (cp) {
+        const item = mvEntries.find((x) => x.id === cp.dataset.mvCopyPwd);
+        if (item && navigator.clipboard) {
+          await navigator.clipboard.writeText(item.password).catch(() => {});
+          toast('密码已复制');
+        }
+        return;
+      }
+      const ed = e.target.closest('[data-mv-edit]');
+      if (ed) {
+        const item = mvEntries.find((x) => x.id === ed.dataset.mvEdit);
+        if (item) openModal(item);
+        return;
+      }
+      const dl = e.target.closest('[data-mv-del]');
+      if (dl) {
+        const item = mvEntries.find((x) => x.id === dl.dataset.mvDel);
+        if (!item || !window.confirm(`确定删除「${item.title}」吗？`)) return;
+        mvEntries = mvEntries.filter((x) => x.id !== item.id);
+        const env = await encryptVaultWithKey(mvKey, mvSaltB64, mvIter, mvEntries);
+        writeLocalVaultEnv(env);
+        renderMobileVault();
+        toast('已删除并重新加密');
+      }
+    });
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && mvKey) lockMobileVault();
+  });
+}
+
 /* ---------------- 启动 ---------------- */
 
 function boot() {
+  initMobileVault();
   applyTheme(wbState.theme);
   renderAll();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {

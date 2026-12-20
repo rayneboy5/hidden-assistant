@@ -57,6 +57,7 @@ function createCloudSync(options) {
   const userDataDir = opts.userDataDir || process.cwd();
   const kbRoot = opts.kbRoot || '';
   const kanbanStore = opts.kanbanStore;
+  const passwordVault = opts.passwordVault || null;
   const stateFilePath = path.join(userDataDir, 'workbench-state.json');
 
   const vault = vaultApi.createCloudVault({ userDataDir });
@@ -246,6 +247,7 @@ function createCloudSync(options) {
           kanban: p.scopes.kanban !== false,
           workbenchState: p.scopes.workbenchState !== false,
           kb: Boolean(p.scopes.kb),
+          vault: p.scopes.vault !== false,
         };
       }
       if (p.autoSync && typeof p.autoSync === 'object') {
@@ -495,6 +497,69 @@ function createCloudSync(options) {
     };
   }
 
+  async function syncSupabaseVault({ direction, scopes }) {
+    if (!passwordVault || scopes.vault === false) {
+      return { detail: '', reloadedVault: false };
+    }
+    const localEnv = passwordVault.readEnvelope();
+    const remoteRow = await auth.pullSnapshot('vault');
+    const remoteEnv =
+      remoteRow && remoteRow.payload && passwordVault.isValidEnvelope(remoteRow.payload)
+        ? remoteRow.payload
+        : null;
+
+    const hashEnv = (env) => sha256Text(`${env.data}|${env.tag}`);
+
+    if (direction === 'pull') {
+      if (!remoteEnv) return { detail: '', reloadedVault: false };
+      const res = passwordVault.applyRemoteEnvelope(remoteEnv);
+      return {
+        detail: res && res.ok ? '密码本: 已拉取密文' : '',
+        reloadedVault: Boolean(res && res.ok),
+      };
+    }
+
+    if (direction === 'push') {
+      if (!localEnv) {
+        if (remoteEnv) {
+          throw new Error('本地暂无密码本，已阻止空数据覆盖云端密文；请先点「从云端拉取」');
+        }
+        return { detail: '', reloadedVault: false };
+      }
+      await auth.pushSnapshot(localEnv, hashEnv(localEnv), 'vault');
+      return { detail: '密码本: 已上传密文', reloadedVault: false };
+    }
+
+    if (!localEnv && !remoteEnv) return { detail: '', reloadedVault: false };
+    if (!localEnv && remoteEnv) {
+      const res = passwordVault.applyRemoteEnvelope(remoteEnv);
+      return {
+        detail: res && res.ok ? '密码本: 拉取密文' : '',
+        reloadedVault: Boolean(res && res.ok),
+      };
+    }
+    if (localEnv && !remoteEnv) {
+      await auth.pushSnapshot(localEnv, hashEnv(localEnv), 'vault');
+      return { detail: '密码本: 上传密文', reloadedVault: false };
+    }
+
+    if (hashEnv(localEnv) === hashEnv(remoteEnv)) {
+      return { detail: '', reloadedVault: false };
+    }
+
+    const localTs = Date.parse(localEnv.updatedAt || '') || 0;
+    const remoteTs = Date.parse(remoteEnv.updatedAt || '') || 0;
+    if (remoteTs > localTs) {
+      const res = passwordVault.applyRemoteEnvelope(remoteEnv);
+      return {
+        detail: res && res.ok ? '密码本: 更新密文' : '',
+        reloadedVault: Boolean(res && res.ok),
+      };
+    }
+    await auth.pushSnapshot(localEnv, hashEnv(localEnv), 'vault');
+    return { detail: '密码本: 上传密文', reloadedVault: false };
+  }
+
   async function syncNow(optsSync = {}) {
     if (syncing) {
       return { ok: false, error: '正在同步中，请稍候' };
@@ -531,6 +596,7 @@ function createCloudSync(options) {
     let reloadedKanban = false;
     let reloadedState = false;
     let reloadedKb = false;
+    let reloadedVault = false;
 
     try {
       if (canSupabase) {
@@ -539,6 +605,9 @@ function createCloudSync(options) {
           details.push(sbRes.detail);
           if (sbRes.reloadedKanban) reloadedKanban = true;
           if (sbRes.reloadedState) reloadedState = true;
+          const vtRes = await syncSupabaseVault({ direction, scopes: raw.scopes });
+          if (vtRes.detail) details.push(vtRes.detail);
+          if (vtRes.reloadedVault) reloadedVault = true;
         } catch (err) {
           const msg = `Supabase 同步失败：${(err && err.message) || '未知错误'}`;
           errors.push(msg);
@@ -614,11 +683,12 @@ function createCloudSync(options) {
         reloadedKanban,
         reloadedState,
         reloadedKb,
+        reloadedVault,
         status: getStatus(),
       };
     } finally {
       syncing = false;
-      emit({ reloadedKanban, reloadedState, reloadedKb });
+      emit({ reloadedKanban, reloadedState, reloadedKb, reloadedVault });
     }
   }
 
@@ -627,6 +697,7 @@ function createCloudSync(options) {
     if (pub.mode !== 'online' || !pub.autoSync.onChange) return;
     if (scopeName === 'kanban' && !pub.scopes.kanban) return;
     if (scopeName === 'workbenchState' && !pub.scopes.workbenchState) return;
+    if (scopeName === 'vault' && pub.scopes.vault === false) return;
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       debounceTimer = null;

@@ -19,6 +19,7 @@ const dataApi = require('./data');
 const reminderApi = require('./reminder');
 const kanbanApi = require('./kanban');
 const cloudSyncApi = require('./cloud-sync');
+const passwordVaultApi = require('./password-vault');
 const projectScanner = require('./project-scanner');
 const projectGitSyncApi = require('./project-git-sync');
 
@@ -120,10 +121,22 @@ function createWorkbench(options) {
   });
 
   const kanbanStore = kanbanApi.createKanbanStore({ userDataDir });
+  let vaultClipboardTimer = null;
+  const passwordVault = passwordVaultApi.createPasswordVault({
+    userDataDir,
+    onLock: (payload) => {
+      if (win && !win.isDestroyed()) {
+        try {
+          win.webContents.send('workbench:vault-locked', payload || { reason: 'manual', status: passwordVault.getStatus() });
+        } catch (_) {}
+      }
+    },
+  });
   const cloudSync = cloudSyncApi.createCloudSync({
     userDataDir,
     kbRoot,
     kanbanStore,
+    passwordVault,
   });
   const projectGitSync = projectGitSyncApi.createProjectGitSync({
     userDataDir,
@@ -438,6 +451,7 @@ function createWorkbench(options) {
     } catch (_) {}
     win.setAlwaysOnTop(false);
     win.hide();
+    passwordVault.lock('window-hide');
     notifySidebar(false);
     return true;
   }
@@ -1209,6 +1223,106 @@ function createWorkbench(options) {
       const target = BrowserWindow.fromWebContents(event.sender);
       if (target && target === win) hide();
     });
+
+    /* ---------------- 零知识加密密码本 ---------------- */
+
+    ipcMain.handle('workbench:vault-status', () => ({
+      ok: true,
+      status: passwordVault.getStatus(),
+    }));
+
+    ipcMain.handle('workbench:vault-init', (_event, masterPassword) => {
+      const res = passwordVault.initVault(masterPassword);
+      if (res && res.ok) cloudSync.notifyLocalChange('vault');
+      return res;
+    });
+
+    ipcMain.handle('workbench:vault-unlock', (_event, masterPassword) => {
+      return passwordVault.unlock(masterPassword);
+    });
+
+    ipcMain.handle('workbench:vault-lock', () => ({
+      ok: true,
+      status: passwordVault.lock('manual'),
+    }));
+
+    ipcMain.handle('workbench:vault-save-entry', (_event, entry) => {
+      const res = passwordVault.upsertEntry(entry);
+      if (res && res.ok) cloudSync.notifyLocalChange('vault');
+      return res;
+    });
+
+    ipcMain.handle('workbench:vault-delete-entry', (_event, id) => {
+      const res = passwordVault.deleteEntry(id);
+      if (res && res.ok) cloudSync.notifyLocalChange('vault');
+      return res;
+    });
+
+    ipcMain.handle('workbench:vault-change-password', (_event, payload) => {
+      const p = payload || {};
+      const res = passwordVault.changeMasterPassword(p.oldPassword, p.newPassword);
+      if (res && res.ok) cloudSync.notifyLocalChange('vault');
+      return res;
+    });
+
+    ipcMain.handle('workbench:vault-set-autolock', (_event, minutes) => {
+      return passwordVault.setAutoLockMinutes(minutes);
+    });
+
+    ipcMain.handle('workbench:vault-generate-password', (_event, opts) => ({
+      ok: true,
+      password: passwordVault.generatePassword(opts || {}),
+    }));
+
+    ipcMain.handle('workbench:vault-copy-secret', (_event, text) => {
+      const val = String(text || '');
+      if (!val) return { ok: false, error: '内容为空' };
+      clipboard.writeText(val);
+      passwordVault.touchActivity();
+      if (vaultClipboardTimer) clearTimeout(vaultClipboardTimer);
+      vaultClipboardTimer = setTimeout(() => {
+        vaultClipboardTimer = null;
+        try {
+          if (clipboard.readText() === val) clipboard.clear();
+        } catch (_) {}
+      }, 20000);
+      if (vaultClipboardTimer && typeof vaultClipboardTimer.unref === 'function') {
+        vaultClipboardTimer.unref();
+      }
+      return { ok: true, clearAfterSec: 20 };
+    });
+
+    ipcMain.handle('workbench:vault-export', async (event) => {
+      const target = BrowserWindow.fromWebContents(event.sender);
+      const saved = await dialog.showSaveDialog(target && !target.isDestroyed() ? target : undefined, {
+        title: '导出加密密码本备份',
+        defaultPath: `password-vault-${new Date().toISOString().slice(0, 10)}.enc.json`,
+        filters: [{ name: '加密密码本', extensions: ['json'] }],
+      });
+      if (!saved || saved.canceled || !saved.filePath) {
+        return { ok: false, canceled: true };
+      }
+      try {
+        return passwordVault.exportEncryptedFile(saved.filePath);
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '导出失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:vault-import', async (event) => {
+      const target = BrowserWindow.fromWebContents(event.sender);
+      const picked = await dialog.showOpenDialog(target && !target.isDestroyed() ? target : undefined, {
+        title: '导入加密密码本备份（.enc.json）',
+        properties: ['openFile'],
+        filters: [{ name: '加密密码本', extensions: ['json'] }],
+      });
+      if (!picked || picked.canceled || !picked.filePaths.length) {
+        return { ok: false, canceled: true };
+      }
+      const res = passwordVault.importEncryptedFile(picked.filePaths[0]);
+      if (res && res.ok) cloudSync.notifyLocalChange('vault');
+      return res;
+    });
   }
 
   function destroy() {
@@ -1221,6 +1335,13 @@ function createWorkbench(options) {
     } catch (_) {}
     try {
       kanbanStore.stop();
+    } catch (_) {}
+    if (vaultClipboardTimer) {
+      clearTimeout(vaultClipboardTimer);
+      vaultClipboardTimer = null;
+    }
+    try {
+      passwordVault.stop();
     } catch (_) {}
     try {
       cloudSync.stop();
