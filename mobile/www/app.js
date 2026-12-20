@@ -1631,14 +1631,30 @@ async function syncVaultWithSupabase(token, direction) {
     });
   };
 
+  const isVaultEmpty = (env) => !env || (Number(env.entryCount) || 0) === 0;
+
   if (direction === 'pull') {
     if (!remoteEnv) return '';
+    if (localEnv && localEnv.data === remoteEnv.data && localEnv.tag === remoteEnv.tag) {
+      return '';
+    }
+    if (isVaultEmpty(remoteEnv) && !isVaultEmpty(localEnv)) {
+      return '云端密码本为空，已保护本地账号不被覆盖';
+    }
     writeLocalVaultEnv(remoteEnv);
     lockMobileVault('已拉取云端新密文，请重新解锁');
     return '拉取密码本密文';
   }
   if (direction === 'push') {
-    if (!localEnv) return '';
+    if (!localEnv) {
+      if (remoteEnv && !isVaultEmpty(remoteEnv)) {
+        throw new Error('本地暂无密码本，已阻止空数据覆盖云端密文；请先点「拉取」');
+      }
+      return '';
+    }
+    if (isVaultEmpty(localEnv) && !isVaultEmpty(remoteEnv)) {
+      throw new Error('本地密码本为空，已阻止空数据覆盖云端已有账号；请先点「拉取」');
+    }
     await pushEnv(localEnv);
     return '上传密码本密文';
   }
@@ -1649,10 +1665,20 @@ async function syncVaultWithSupabase(token, direction) {
     return '拉取密码本密文';
   }
   if (localEnv && !remoteEnv) {
+    if (isVaultEmpty(localEnv)) return '';
     await pushEnv(localEnv);
     return '上传密码本密文';
   }
   if (localEnv.data === remoteEnv.data && localEnv.tag === remoteEnv.tag) return '';
+  if (isVaultEmpty(localEnv) && !isVaultEmpty(remoteEnv)) {
+    writeLocalVaultEnv(remoteEnv);
+    lockMobileVault('已更新云端新密文，请重新解锁');
+    return '拉取密码本密文';
+  }
+  if (!isVaultEmpty(localEnv) && isVaultEmpty(remoteEnv)) {
+    await pushEnv(localEnv);
+    return '上传密码本密文';
+  }
   const lt = Date.parse(localEnv.updatedAt || '') || 0;
   const rt = Date.parse(remoteEnv.updatedAt || '') || 0;
   if (rt > lt) {
@@ -1848,6 +1874,7 @@ function initMobileVault() {
       $('#m-vault-modal').hidden = true;
       scheduleMobileVaultLock();
       renderMobileVault();
+      scheduleMobileVaultSync();
       toast('已加密保存');
     });
   }
@@ -1894,6 +1921,7 @@ function initMobileVault() {
         const env = await encryptVaultWithKey(mvKey, mvSaltB64, mvIter, mvEntries);
         writeLocalVaultEnv(env);
         renderMobileVault();
+        scheduleMobileVaultSync();
         toast('已删除并重新加密');
       }
     });
@@ -1902,6 +1930,16 @@ function initMobileVault() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && mvKey) lockMobileVault();
   });
+}
+
+let mvSyncTimer = null;
+function scheduleMobileVaultSync() {
+  if (cloud.mode !== 'online' || !cloud.session || !cloud.session.accessToken) return;
+  if (mvSyncTimer) clearTimeout(mvSyncTimer);
+  mvSyncTimer = setTimeout(() => {
+    mvSyncTimer = null;
+    syncWithSupabase('both', true).catch((err) => addLog('error', `密码本同步失败：${err.message}`));
+  }, 2000);
 }
 
 /* ---------------- 启动 ---------------- */

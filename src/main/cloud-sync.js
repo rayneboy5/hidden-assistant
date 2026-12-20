@@ -509,9 +509,19 @@ function createCloudSync(options) {
         : null;
 
     const hashEnv = (env) => sha256Text(`${env.data}|${env.tag}`);
+    const isVaultEmpty = (env) => !env || (Number(env.entryCount) || 0) === 0;
 
     if (direction === 'pull') {
       if (!remoteEnv) return { detail: '', reloadedVault: false };
+      if (localEnv && hashEnv(localEnv) === hashEnv(remoteEnv)) {
+        return { detail: '', reloadedVault: false };
+      }
+      if (isVaultEmpty(remoteEnv) && !isVaultEmpty(localEnv)) {
+        return {
+          detail: '密码本: 云端为空，已保护本地已有账号不被覆盖',
+          reloadedVault: false,
+        };
+      }
       const res = passwordVault.applyRemoteEnvelope(remoteEnv);
       return {
         detail: res && res.ok ? '密码本: 已拉取密文' : '',
@@ -526,6 +536,9 @@ function createCloudSync(options) {
         }
         return { detail: '', reloadedVault: false };
       }
+      if (isVaultEmpty(localEnv) && !isVaultEmpty(remoteEnv)) {
+        throw new Error('本地密码本为空，已阻止空数据覆盖云端已有账号；请先点「从云端拉取」');
+      }
       await auth.pushSnapshot(localEnv, hashEnv(localEnv), 'vault');
       return { detail: '密码本: 已上传密文', reloadedVault: false };
     }
@@ -539,12 +552,25 @@ function createCloudSync(options) {
       };
     }
     if (localEnv && !remoteEnv) {
+      if (isVaultEmpty(localEnv)) return { detail: '', reloadedVault: false };
       await auth.pushSnapshot(localEnv, hashEnv(localEnv), 'vault');
       return { detail: '密码本: 上传密文', reloadedVault: false };
     }
 
     if (hashEnv(localEnv) === hashEnv(remoteEnv)) {
       return { detail: '', reloadedVault: false };
+    }
+
+    if (isVaultEmpty(localEnv) && !isVaultEmpty(remoteEnv)) {
+      const res = passwordVault.applyRemoteEnvelope(remoteEnv);
+      return {
+        detail: res && res.ok ? '密码本: 拉取密文' : '',
+        reloadedVault: Boolean(res && res.ok),
+      };
+    }
+    if (!isVaultEmpty(localEnv) && isVaultEmpty(remoteEnv)) {
+      await auth.pushSnapshot(localEnv, hashEnv(localEnv), 'vault');
+      return { detail: '密码本: 上传密文', reloadedVault: false };
     }
 
     const localTs = Date.parse(localEnv.updatedAt || '') || 0;
@@ -698,11 +724,12 @@ function createCloudSync(options) {
     if (scopeName === 'kanban' && !pub.scopes.kanban) return;
     if (scopeName === 'workbenchState' && !pub.scopes.workbenchState) return;
     if (scopeName === 'vault' && pub.scopes.vault === false) return;
+    const delayMs = scopeName === 'vault' ? 2000 : 15000;
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
       syncNow({ direction: 'both' }).catch(() => {});
-    }, 15000);
+    }, delayMs);
   }
 
   function restartInterval() {

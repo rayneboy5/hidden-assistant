@@ -1232,9 +1232,8 @@ function createWorkbench(options) {
     }));
 
     ipcMain.handle('workbench:vault-init', (_event, masterPassword) => {
-      const res = passwordVault.initVault(masterPassword);
-      if (res && res.ok) cloudSync.notifyLocalChange('vault');
-      return res;
+      // 刚创建时为 0 条空密文，不立即自动推上云，等用户存入第 1 条账号后再同步
+      return passwordVault.initVault(masterPassword);
     });
 
     ipcMain.handle('workbench:vault-unlock', (_event, masterPassword) => {

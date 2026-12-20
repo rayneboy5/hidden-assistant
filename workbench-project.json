@@ -13,19 +13,76 @@
   "updatedAt": "2026-12-20",
   "owner": "saint",
   "subtasks": [
-    { "id": "sub-1", "title": "更名为隐藏式个人助手并拆分任务看板与项目数据模型（Schema v3）", "done": true, "status": "done" },
-    { "id": "sub-2", "title": "接入 Supabase 账号系统、AES-256-GCM 端到端加密云同步与防空覆盖保护", "done": true, "status": "done" },
-    { "id": "sub-3", "title": "搭建 GitHub Actions 双端自动构建（Windows + Android APK）", "done": true, "status": "done" },
-    { "id": "sub-4", "title": "任务编辑、已完成备注与截图附件（v2.0.2）及源码迁入 D:\\AI项目\\隐形工作台", "done": true, "status": "done" },
-    { "id": "sub-5", "title": "v2.1.0 移除悬浮球、边角直开工作台、项目目录自动扫描与对接文件联动", "done": true, "status": "done" },
-    { "id": "sub-6", "title": "v2.2.0 项目卡片直通 Gitee 私有云双向同步、四 Agent 交接与安全门禁一键隔离", "done": true, "status": "done" },
-    { "id": "sub-7", "title": "在办公电脑/云电脑/家里电脑三端实测跨机一键拉取与交接闭环", "done": false, "status": "doing" },
-    { "id": "sub-8", "title": "v2.3.0 新增桌面与手机端互通的零知识 AES-256-GCM 加密密码本", "done": true, "status": "done" }
+    {
+      "id": "sub-1",
+      "title": "更名为隐藏式个人助手并拆分任务看板与项目数据模型（Schema v3）",
+      "done": true,
+      "status": "done"
+    },
+    {
+      "id": "sub-2",
+      "title": "接入 Supabase 账号系统、AES-256-GCM 端到端加密云同步与防空覆盖保护",
+      "done": true,
+      "status": "done"
+    },
+    {
+      "id": "sub-3",
+      "title": "搭建 GitHub Actions 双端自动构建（Windows + Android APK）",
+      "done": true,
+      "status": "done"
+    },
+    {
+      "id": "sub-4",
+      "title": "任务编辑、已完成备注与截图附件（v2.0.2）及源码迁入 D:\\AI项目\\隐形工作台",
+      "done": true,
+      "status": "done"
+    },
+    {
+      "id": "sub-5",
+      "title": "v2.1.0 移除悬浮球、边角直开工作台、项目目录自动扫描与对接文件联动",
+      "done": true,
+      "status": "done"
+    },
+    {
+      "id": "sub-6",
+      "title": "v2.2.0 项目卡片直通 Gitee 私有云双向同步、四 Agent 交接与安全门禁一键隔离",
+      "done": true,
+      "status": "done"
+    },
+    {
+      "id": "sub-7",
+      "title": "在办公电脑/云电脑/家里电脑三端实测跨机一键拉取与交接闭环",
+      "done": false,
+      "status": "doing"
+    },
+    {
+      "id": "sub-8",
+      "title": "v2.3.0 新增桌面与手机端互通的零知识 AES-256-GCM 加密密码本",
+      "done": true,
+      "status": "done"
+    }
   ],
   "reports": [
-    { "id": "rep-1", "title": "项目说明文档 (README)", "path": "README.md" },
-    { "id": "rep-2", "title": "Supabase 建表 SQL", "path": "supabase-schema.sql" },
-    { "id": "rep-3", "title": "工作台版本更新日志", "path": "CHANGELOG.workbench.json" },
-    { "id": "rep-4", "title": "项目工作台对接文件", "path": "workbench-project.json" }
-  ]
+    {
+      "id": "rep-1",
+      "title": "项目说明文档 (README)",
+      "path": "README.md"
+    },
+    {
+      "id": "rep-2",
+      "title": "Supabase 建表 SQL",
+      "path": "supabase-schema.sql"
+    },
+    {
+      "id": "rep-3",
+      "title": "工作台版本更新日志",
+      "path": "CHANGELOG.workbench.json"
+    },
+    {
+      "id": "rep-4",
+      "title": "项目工作台对接文件",
+      "path": "workbench-project.json"
+    }
+  ],
+  "gitRemoteUrl": "https://github.com/rayneboy5/hidden-assistant.git"
 }
