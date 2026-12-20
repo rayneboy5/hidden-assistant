@@ -14,12 +14,13 @@
 
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, screen, shell, dialog, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, shell, dialog, Notification, clipboard } = require('electron');
 const dataApi = require('./data');
 const reminderApi = require('./reminder');
 const kanbanApi = require('./kanban');
 const cloudSyncApi = require('./cloud-sync');
 const projectScanner = require('./project-scanner');
+const projectGitSyncApi = require('./project-git-sync');
 
 const SIDEBAR_W = 54;
 const SIDEBAR_H = 108;
@@ -124,6 +125,36 @@ function createWorkbench(options) {
     kbRoot,
     kanbanStore,
   });
+  const projectGitSync = projectGitSyncApi.createProjectGitSync({
+    userDataDir,
+    writeClipboard: (text) => clipboard.writeText(String(text || '')),
+    getProjectsRoot: () => projectScanner.getProjectsRoot(app),
+  });
+
+  function enrichKanbanSnap(snap) {
+    if (!snap || !Array.isArray(snap.projects)) return snap;
+    return {
+      ...snap,
+      projects: snap.projects.map((p) => {
+        const dirPath = String((p && p.dirPath) || '').trim();
+        const dirExists = Boolean(dirPath && fs.existsSync(dirPath));
+        const quick = dirExists
+          ? projectGitSyncApi.inspectProjectQuickSyncMeta(dirPath)
+          : { hasGit: false, hasRemote: false, remoteUrl: '', branch: '', hasHandoff: false };
+        return {
+          ...p,
+          gitSync: {
+            dirExists,
+            hasGit: quick.hasGit,
+            hasRemote: quick.hasRemote || Boolean(p.gitRemoteUrl),
+            remoteUrl: quick.remoteUrl || p.gitRemoteUrl || '',
+            branch: quick.branch || '',
+            hasHandoff: quick.hasHandoff,
+          },
+        };
+      }),
+    };
+  }
 
   /* ---------------- 悬浮入口 ---------------- */
 
@@ -370,7 +401,7 @@ function createWorkbench(options) {
     return {
       ...res,
       rootDir,
-      kanban: kanbanStore.load(),
+      kanban: enrichKanbanSnap(kanbanStore.load()),
     };
   }
 
@@ -647,7 +678,7 @@ function createWorkbench(options) {
 
     /* ---------------- 任务看板 ---------------- */
 
-    ipcMain.handle('workbench:kanban-load', () => kanbanStore.load());
+    ipcMain.handle('workbench:kanban-load', () => enrichKanbanSnap(kanbanStore.load()));
 
     ipcMain.handle('workbench:kanban-save', (_event, payload) => {
       const snap = kanbanStore.save(payload);
@@ -661,7 +692,7 @@ function createWorkbench(options) {
         }
         cloudSync.notifyLocalChange('kanban');
       }
-      return snap;
+      return enrichKanbanSnap(snap);
     });
 
     ipcMain.handle('workbench:projects-scan', (_event, options) => {
@@ -717,7 +748,7 @@ function createWorkbench(options) {
           ok: true,
           bridgePath: writeRes.bridgePath,
           dirPath: writeRes.dirPath,
-          kanban: kanbanStore.load(),
+          kanban: enrichKanbanSnap(kanbanStore.load()),
         };
       } catch (err) {
         return { ok: false, error: (err && err.message) || '写入对接文件失败' };
@@ -824,8 +855,203 @@ function createWorkbench(options) {
     kanbanStore.onChange((snap) => {
       if (win && !win.isDestroyed()) {
         try {
-          win.webContents.send('workbench:kanban-update', snap);
+          win.webContents.send('workbench:kanban-update', enrichKanbanSnap(snap));
         } catch (_) {}
+      }
+    });
+
+    /* ---------------- 项目级跨电脑 Git 同步 & 多 Agent 交接 ---------------- */
+
+    function findKanbanProject(req) {
+      const cur = kanbanStore.load();
+      const projects = Array.isArray(cur.projects) ? cur.projects : [];
+      let proj = projects.find((p) => req.projectId && p.id === req.projectId) || null;
+      if (!proj && req.dirPath) {
+        const norm = path.normalize(String(req.dirPath)).toLowerCase();
+        proj = projects.find((p) => p.dirPath && path.normalize(String(p.dirPath)).toLowerCase() === norm) || null;
+      }
+      return { cur, projects, proj };
+    }
+
+    ipcMain.handle('workbench:gitsync-config-get', () => ({
+      ok: true,
+      config: projectGitSync.getPublicConfig(),
+    }));
+
+    ipcMain.handle('workbench:gitsync-config-save', (_event, payload) => {
+      try {
+        return projectGitSync.saveConfig(payload || {});
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '保存 Gitee 配置失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:gitsync-test-token', async (_event, payload) => {
+      try {
+        const token = payload && payload.token ? String(payload.token) : '';
+        return await projectGitSync.testGiteeToken(token);
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '测试连接失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:gitsync-pick-git', async (event) => {
+      const target = BrowserWindow.fromWebContents(event.sender);
+      const picked = await dialog.showOpenDialog(target && !target.isDestroyed() ? target : undefined, {
+        title: '选择便携版或本机 git.exe',
+        buttonLabel: '使用此 Git',
+        properties: ['openFile'],
+        filters: [{ name: 'Git 可执行文件', extensions: ['exe', '*'] }],
+      });
+      if (!picked || picked.canceled || !picked.filePaths.length) {
+        return { ok: false, canceled: true };
+      }
+      return projectGitSync.saveConfig({ gitExe: picked.filePaths[0] });
+    });
+
+    ipcMain.handle('workbench:gitsync-inspect', (_event, payload) => {
+      const req = payload || {};
+      const { proj } = findKanbanProject(req);
+      const dirPath = String(req.dirPath || (proj && proj.dirPath) || '').trim();
+      return projectGitSync.inspectProject(dirPath, (proj && proj.name) || req.name || '', (proj && proj.code) || '');
+    });
+
+    ipcMain.handle('workbench:gitsync-push', async (_event, payload) => {
+      try {
+        const req = payload || {};
+        const { cur, projects, proj } = findKanbanProject(req);
+        const dirPath = String(req.dirPath || (proj && proj.dirPath) || '').trim();
+        const res = await projectGitSync.pushProject({
+          ...req,
+          dirPath,
+          projectMeta: proj,
+        });
+        if (res && res.ok) {
+          if (proj && res.remoteUrl && proj.gitRemoteUrl !== res.remoteUrl) {
+            proj.gitRemoteUrl = res.remoteUrl;
+            proj.hasBridgeFile = true;
+            proj.bridgePath = path.join(dirPath, projectScanner.BRIDGE_FILENAME);
+            const saved = kanbanStore.save({ ...cur, projects });
+            if (saved && saved.ok) cloudSync.notifyLocalChange('kanban');
+          } else {
+            scanAndMergeProjects({ merge: true });
+          }
+          res.kanban = enrichKanbanSnap(kanbanStore.load());
+        }
+        return res;
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '上传 Gitee 失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:gitsync-pull', (_event, payload) => {
+      try {
+        const req = payload || {};
+        const { proj } = findKanbanProject(req);
+        const dirPath = String(req.dirPath || (proj && proj.dirPath) || '').trim();
+        const res = projectGitSync.pullProject({
+          dirPath,
+          projectMeta: proj,
+          target: req.target || 'local',
+          copyPrompt: req.copyPrompt !== false,
+        });
+        if (res && res.ok) {
+          const merged = scanAndMergeProjects({ merge: true });
+          res.kanban = merged.kanban;
+        }
+        return res;
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '从 Gitee 拉取失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:gitsync-pack', (_event, payload) => {
+      try {
+        const req = payload || {};
+        const { proj } = findKanbanProject(req);
+        const dirPath = String(req.dirPath || (proj && proj.dirPath) || '').trim();
+        return projectGitSync.packHandoffPrompt({
+          dirPath,
+          projectMeta: proj,
+          target: req.target || 'local',
+          mode: req.mode || 'full',
+          copyToClipboard: req.copyToClipboard !== false,
+        });
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '打包交接词失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:gitsync-import-handoff', (_event, payload) => {
+      try {
+        const req = payload || {};
+        const { proj } = findKanbanProject(req);
+        const dirPath = String(req.dirPath || (proj && proj.dirPath) || '').trim();
+        const text = req.fromClipboard ? clipboard.readText() : String(req.text || '');
+        const res = projectGitSync.importHandoffText({
+          dirPath,
+          projectMeta: proj,
+          text,
+          sourceAgent: req.sourceAgent || '豆包工作',
+        });
+        if (res && res.ok) {
+          res.kanban = enrichKanbanSnap(kanbanStore.load());
+        }
+        return res;
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '导入交接单失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:gitsync-backup', (_event, payload) => {
+      try {
+        const req = payload || {};
+        const { proj } = findKanbanProject(req);
+        const dirPath = String(req.dirPath || (proj && proj.dirPath) || '').trim();
+        return projectGitSync.createLocalZipBackup({
+          dirPath,
+          mode: req.mode || 'standard',
+          note: req.note || '',
+        });
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '本地备份失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:gitsync-open-private', async (_event, payload) => {
+      const req = payload || {};
+      const { proj } = findKanbanProject(req);
+      const dirPath = String(req.dirPath || (proj && proj.dirPath) || '').trim();
+      if (!dirPath || !fs.existsSync(dirPath)) return { ok: false, error: '项目目录不存在' };
+      const sub = req.backups ? path.join(dirPath, 'local_private', 'backups') : path.join(dirPath, 'local_private');
+      fs.mkdirSync(sub, { recursive: true });
+      const errMsg = await shell.openPath(sub);
+      return errMsg ? { ok: false, error: errMsg } : { ok: true, path: sub };
+    });
+
+    ipcMain.handle('workbench:gitsync-list-remote', async () => {
+      try {
+        return await projectGitSync.listGiteeRepos();
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '读取云端仓库失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:gitsync-clone', (_event, payload) => {
+      try {
+        const req = payload || {};
+        const res = projectGitSync.cloneGiteeProject({
+          remoteUrl: req.remoteUrl,
+          folderName: req.folderName,
+          targetRoot: req.targetRoot,
+        });
+        if (res && res.ok) {
+          const merged = scanAndMergeProjects({ merge: true });
+          res.kanban = merged.kanban;
+        }
+        return res;
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '克隆仓库失败' };
       }
     });
 

@@ -16,7 +16,7 @@ for /f "delims=" %%i in ('git remote get-url origin 2^>nul') do set "CUR_ORIGIN=
 if not "%CUR_ORIGIN%"=="" set "DEFAULT_REPO=%CUR_ORIGIN%"
 set /p REPO_URL=Enter GitHub repo URL [Press Enter for %DEFAULT_REPO%]: 
 if "%REPO_URL%"=="" set "REPO_URL=%DEFAULT_REPO%"
-set "LATEST_TAG=v2.1.0"
+set "LATEST_TAG=v2.2.0"
 for /f "delims=" %%t in ('git tag --points-at HEAD 2^>nul') do set "LATEST_TAG=%%t"
 for /f "delims=" %%c in ('git rev-parse --short HEAD 2^>nul') do set "HEAD_HASH=%%c"
 echo.

@@ -152,6 +152,7 @@ function normalizeProject(raw) {
     dirPath: String(src.dirPath || '').trim(),
     bridgePath: String(src.bridgePath || '').trim(),
     hasBridgeFile: Boolean(src.hasBridgeFile),
+    gitRemoteUrl: String(src.gitRemoteUrl || '').trim(),
     source: src.source === 'local-scan' ? 'local-scan' : 'manual',
     subtasks: toSubtasks(src.subtasks),
     reports: toReports(src.reports),

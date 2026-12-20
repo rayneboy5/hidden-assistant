@@ -1,6 +1,6 @@
 {
   "name": "deepseek-floatball",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "隐藏式个人助手（集成 DeepSeek / 豆包 / 千问 与云同步个人工作台）",
   "main": "src/main/index.js",
   "author": {
@@ -10,7 +10,7 @@
   "private": true,
   "scripts": {
     "start": "node scripts/launch.js",
-    "test": "node test/state.test.js && node test/geometry.test.js && node test/selection.test.js && node test/shape.test.js && node test/edge.test.js && node test/clipboard.test.js && node test/sites.test.js && node test/reminder.test.js",
+    "test": "node test/state.test.js && node test/geometry.test.js && node test/selection.test.js && node test/shape.test.js && node test/edge.test.js && node test/clipboard.test.js && node test/sites.test.js && node test/reminder.test.js && node test/project-git-sync.test.js",
     "test:inject": "node scripts/run.js scripts/test-injector.js",
     "selftest": "node scripts/launch.js --selftest",
     "icon": "node scripts/make-icon.js",

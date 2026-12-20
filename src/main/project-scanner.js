@@ -136,6 +136,21 @@ function makeShortCode(dirName, idx) {
   return `D${String((idx || 0) + 1).padStart(2, '0')}`;
 }
 
+function readQuickGitRemote(dirPath) {
+  try {
+    const cfgFile = path.join(dirPath, '.git', 'config');
+    if (!fs.existsSync(cfgFile)) return '';
+    const cfgText = fs.readFileSync(cfgFile, 'utf8');
+    const originBlock = cfgText.match(/\[remote\s+"origin"\]([\s\S]*?)(?:\n\[|$)/);
+    const anyRemote = originBlock || cfgText.match(/\[remote\s+"[^"]+"\]([\s\S]*?)(?:\n\[|$)/);
+    if (!anyRemote) return '';
+    const m = anyRemote[1].match(/^\s*url\s*=\s*(.+)$/m);
+    return m && m[1] ? m[1].trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 function inspectDirFallback(dirPath, dirName, dirStat, index) {
   let entries = [];
   try {
@@ -216,6 +231,7 @@ function inspectDirFallback(dirPath, dirName, dirStat, index) {
     dirPath,
     bridgePath: path.join(dirPath, BRIDGE_FILENAME),
     hasBridgeFile: false,
+    gitRemoteUrl: readQuickGitRemote(dirPath),
     source: 'local-scan',
   };
 }
@@ -281,6 +297,7 @@ function readBridgeProject(dirPath, dirName, dirStat, index) {
     dirPath,
     bridgePath,
     hasBridgeFile: true,
+    gitRemoteUrl: String(raw.gitRemoteUrl || readQuickGitRemote(dirPath) || '').trim(),
     source: 'local-scan',
   };
 }
@@ -390,6 +407,7 @@ function mergeScannedIntoKanban(kanbanData, scanResult) {
           dirPath: sc.dirPath,
           bridgePath: sc.bridgePath,
           hasBridgeFile: true,
+          gitRemoteUrl: sc.gitRemoteUrl || prev.gitRemoteUrl || '',
           source: prev.source === 'manual' ? 'manual' : 'local-scan',
         };
       } else {
@@ -399,6 +417,7 @@ function mergeScannedIntoKanban(kanbanData, scanResult) {
           dirPath: sc.dirPath,
           bridgePath: sc.bridgePath,
           hasBridgeFile: false,
+          gitRemoteUrl: sc.gitRemoteUrl || prev.gitRemoteUrl || '',
           source: prev.source || 'local-scan',
           updatedAt: sc.updatedAt || prev.updatedAt,
           manualProgress: hasManualSubtasks ? prev.manualProgress : sc.manualProgress,
@@ -465,6 +484,7 @@ function writeBridgeFile(project, targetDir) {
     stage: String((project && project.stage) || '').trim(),
     nextStep: String((project && project.nextStep) || '').trim(),
     blocker: String((project && project.blocker) || '').trim(),
+    gitRemoteUrl: String((project && project.gitRemoteUrl) || readQuickGitRemote(dirPath) || (existing && existing.gitRemoteUrl) || '').trim(),
     updatedAt: formatDate(Date.now()),
     subtasks,
     reports,

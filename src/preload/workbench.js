@@ -68,6 +68,21 @@ contextBridge.exposeInMainWorld('saintWorkbench', {
   projectInitBridge: (payload) => ipcRenderer.invoke('workbench:project-init-bridge', payload || {}),
   projectOpenDir: (payload) => ipcRenderer.invoke('workbench:project-open-dir', payload || {}),
 
+  /* ---- 项目级跨电脑 Gitee 同步 & 多 Agent 交接 ---- */
+  gitSyncGetConfig: () => ipcRenderer.invoke('workbench:gitsync-config-get'),
+  gitSyncSaveConfig: (payload) => ipcRenderer.invoke('workbench:gitsync-config-save', payload || {}),
+  gitSyncTestToken: (payload) => ipcRenderer.invoke('workbench:gitsync-test-token', payload || {}),
+  gitSyncPickGit: () => ipcRenderer.invoke('workbench:gitsync-pick-git'),
+  gitSyncInspect: (payload) => ipcRenderer.invoke('workbench:gitsync-inspect', payload || {}),
+  gitSyncPush: (payload) => ipcRenderer.invoke('workbench:gitsync-push', payload || {}),
+  gitSyncPull: (payload) => ipcRenderer.invoke('workbench:gitsync-pull', payload || {}),
+  gitSyncPack: (payload) => ipcRenderer.invoke('workbench:gitsync-pack', payload || {}),
+  gitSyncImportHandoff: (payload) => ipcRenderer.invoke('workbench:gitsync-import-handoff', payload || {}),
+  gitSyncBackup: (payload) => ipcRenderer.invoke('workbench:gitsync-backup', payload || {}),
+  gitSyncOpenPrivate: (payload) => ipcRenderer.invoke('workbench:gitsync-open-private', payload || {}),
+  gitSyncListRemote: () => ipcRenderer.invoke('workbench:gitsync-list-remote'),
+  gitSyncClone: (payload) => ipcRenderer.invoke('workbench:gitsync-clone', payload || {}),
+
   minimize: () => ipcRenderer.send('workbench:minimize'),
   close: () => ipcRenderer.send('workbench:close'),
 

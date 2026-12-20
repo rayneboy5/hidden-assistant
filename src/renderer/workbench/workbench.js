@@ -346,6 +346,72 @@ const el = {
   imgLightboxName: $('#img-lightbox-name'),
   imgLightboxImg: $('#img-lightbox-img'),
   btnLightboxClose: $('#btn-lightbox-close'),
+
+  /* 项目级 Gitee 同步、云端拉取与多 Agent 交接弹窗 */
+  btnProjGiteeCfg: $('#btn-proj-gitee-cfg'),
+  btnProjGiteeCloud: $('#btn-proj-gitee-cloud'),
+  btnKpPack: $('#btn-kp-pack'),
+  btnKpPull: $('#btn-kp-pull'),
+  btnKpPush: $('#btn-kp-push'),
+  btnKpSyncModal: $('#btn-kp-sync-modal'),
+
+  giteeCfgModal: $('#gitee-cfg-modal'),
+  giteeCfgForm: $('#gitee-cfg-form'),
+  btnGcfgClose: $('#btn-gcfg-close'),
+  btnGcfgCancel: $('#btn-gcfg-cancel'),
+  gcfgStatusBar: $('#gcfg-status-bar'),
+  gcfgMachine: $('#gcfg-machine'),
+  gcfgAgent: $('#gcfg-agent'),
+  gcfgUser: $('#gcfg-user'),
+  gcfgEmail: $('#gcfg-email'),
+  gcfgToken: $('#gcfg-token'),
+  btnGcfgTest: $('#btn-gcfg-test'),
+  gcfgGitExe: $('#gcfg-git-exe'),
+  btnGcfgPickGit: $('#btn-gcfg-pick-git'),
+  gcfgGitDetected: $('#gcfg-git-detected'),
+
+  giteeCloudModal: $('#gitee-cloud-modal'),
+  btnGcloudClose: $('#btn-gcloud-close'),
+  gcloudSub: $('#gcloud-sub'),
+  gcloudFilter: $('#gcloud-filter'),
+  btnGcloudRefresh: $('#btn-gcloud-refresh'),
+  giteeCloudList: $('#gitee-cloud-list'),
+  gcloudManualUrl: $('#gcloud-manual-url'),
+  gcloudManualFolder: $('#gcloud-manual-folder'),
+  btnGcloudManualClone: $('#btn-gcloud-manual-clone'),
+
+  projSyncModal: $('#proj-sync-modal'),
+  btnPsyncClose: $('#btn-psync-close'),
+  psyncTitle: $('#psync-title'),
+  psyncPath: $('#psync-path'),
+  psyncStatusBar: $('#psync-status-bar'),
+  psyncBlockAlert: $('#psync-block-alert'),
+  psyncBlockTitle: $('#psync-block-title'),
+  psyncBlockList: $('#psync-block-list'),
+  psyncIsolateWrap: $('#psync-isolate-wrap'),
+  btnPsyncIsolatePush: $('#btn-psync-isolate-push'),
+  psyncRemotePill: $('#psync-remote-pill'),
+  psyncSummary: $('#psync-summary'),
+  psyncRemoteSetup: $('#psync-remote-setup'),
+  psyncSlug: $('#psync-slug'),
+  btnPsyncAutocreate: $('#btn-psync-autocreate'),
+  psyncRemoteInput: $('#psync-remote-input'),
+  btnPsyncBindPush: $('#btn-psync-bind-push'),
+  psyncBoundActions: $('#psync-bound-actions'),
+  btnPsyncPush: $('#btn-psync-push'),
+  btnPsyncPull: $('#btn-psync-pull'),
+  btnPsyncEditRemote: $('#btn-psync-edit-remote'),
+  btnPsyncPackLocal: $('#btn-psync-pack-local'),
+  btnPsyncPackWeb: $('#btn-psync-pack-web'),
+  btnPsyncImportClip: $('#btn-psync-import-clip'),
+  psyncImportText: $('#psync-import-text'),
+  psyncImportAgent: $('#psync-import-agent'),
+  btnPsyncImportBtn: $('#btn-psync-import-btn'),
+  btnPsyncImportAndPush: $('#btn-psync-import-and-push'),
+  btnPsyncBakStd: $('#btn-psync-bak-std'),
+  btnPsyncBakFull: $('#btn-psync-bak-full'),
+  btnPsyncOpenLp: $('#btn-psync-open-lp'),
+  btnPsyncOpenBak: $('#btn-psync-open-bak'),
 };
 
 /* ---------------- 工具 ---------------- */
@@ -506,10 +572,27 @@ function renderProjects() {
               </div>`
             : `<div class="proj-rep-chips"><span class="proj-rep-label">汇报资料：暂无（点「管理项目与资料」可附加）</span></div>`;
 
-          const bridgeBadge = p.dirPath
+          const gs = p.gitSync || null;
+          const dirOk = Boolean(p.dirPath && (!gs || gs.dirExists));
+          const remoteOnly = Boolean(gs && !gs.dirExists && gs.remoteUrl);
+
+          const bridgeBadge = dirOk
             ? (p.hasBridgeFile
                 ? `<span class="proj-bridge-badge is-linked" title="${escapeHtml(p.bridgePath || '')}">已对接 workbench-project.json</span>`
-                : '<span class="proj-bridge-badge is-missing" title="点击右下角可生成标准化对接文件">未建对接文件</span>')
+                : '<span class="proj-bridge-badge is-missing" title="点击下方按钮可自动生成对接文件">未建对接文件</span>')
+            : '';
+          const remoteHostLabel = gs && gs.remoteUrl
+            ? (/gitee\.com/i.test(gs.remoteUrl)
+                ? 'Gitee 已绑定'
+                : (/github\.com/i.test(gs.remoteUrl) ? 'GitHub 已绑定' : 'Git 已绑定'))
+            : 'Git 已绑定';
+          const gitBadge = remoteOnly
+            ? `<span class="proj-git-badge is-remote-only" title="${escapeHtml(gs.remoteUrl)}">云端可拉取</span>`
+            : (gs && gs.hasRemote
+                ? `<span class="proj-git-badge is-synced" title="${escapeHtml(gs.remoteUrl || '')}">${remoteHostLabel}</span>`
+                : (gs && gs.hasGit ? '<span class="proj-git-badge">本地 Git</span>' : ''));
+          const handoffBadge = dirOk && gs && gs.hasHandoff
+            ? '<span class="proj-git-badge is-handoff" title="已维护 .ai-handoff 跨电脑多 Agent 交接记忆">AI交接就绪</span>'
             : '';
 
           return `<article class="card proj-kb-card">
@@ -520,6 +603,8 @@ function renderProjects() {
               </div>
               <div class="kb-pcard-badges">
                 ${bridgeBadge}
+                ${gitBadge}
+                ${handoffBadge}
                 <span class="kb-status-pill ${kbStatusClass(p.status)}">${escapeHtml(p.status)}</span>
               </div>
             </div>
@@ -534,9 +619,13 @@ function renderProjects() {
             <div class="kb-pcard-foot">
               <span class="kb-counts">${modeLabel} · 子任务 ${st.total} 项（已完成 ${st.done}）${linkedLabel}</span>
               <div class="rem-actions">
-                ${p.dirPath ? `<button class="ghost-btn" type="button" data-proj-open-dir="${escapeHtml(p.id)}">打开目录</button>` : ''}
-                ${p.dirPath && !p.hasBridgeFile ? `<button class="ghost-btn" type="button" data-proj-init-bridge="${escapeHtml(p.id)}">生成对接文件</button>` : ''}
-                ${p.dirPath && p.hasBridgeFile ? `<button class="ghost-btn" type="button" data-proj-reveal-bridge="${escapeHtml(p.id)}">对接文件</button>` : ''}
+                ${remoteOnly ? `<button class="primary-btn" type="button" data-proj-clone-card="${escapeHtml(p.id)}">拉取到本机</button>` : ''}
+                ${dirOk ? `<button class="ghost-btn" type="button" data-proj-open-dir="${escapeHtml(p.id)}">打开目录</button>` : ''}
+                ${dirOk && !p.hasBridgeFile ? `<button class="ghost-btn" type="button" data-proj-init-bridge="${escapeHtml(p.id)}">生成对接文件</button>` : ''}
+                ${dirOk ? `<button class="ghost-btn" type="button" data-proj-pack="${escapeHtml(p.id)}" title="一键复制最新 AI 交接提示词到剪贴板">复制交接词</button>` : ''}
+                ${dirOk && gs && gs.hasRemote ? `<button class="ghost-btn" type="button" data-proj-pull="${escapeHtml(p.id)}" title="从 Gitee 拉取最新并自动复制交接词">拉取</button>` : ''}
+                ${dirOk ? `<button class="ghost-btn proj-push-btn" type="button" data-proj-push="${escapeHtml(p.id)}" title="安全检查并一键上传推送到 Gitee 私有云">上传 Gitee</button>` : ''}
+                ${dirOk ? `<button class="ghost-btn" type="button" data-proj-sync-modal="${escapeHtml(p.id)}" title="网页AI导入、本地ZIP备份与私有库设置">同步/备份</button>` : ''}
                 <button class="primary-btn" type="button" data-proj-detail="${escapeHtml(p.id)}">管理项目与资料</button>
               </div>
             </div>
@@ -1647,6 +1736,13 @@ function renderKanbanProjectDetail(project) {
   }
 
   renderReportsList(el.kpReportsList, project);
+
+  const gs = project.gitSync || null;
+  const dirOk = Boolean(project.dirPath && (!gs || gs.dirExists));
+  if (el.btnKpPack) el.btnKpPack.hidden = !dirOk;
+  if (el.btnKpPull) el.btnKpPull.hidden = !(dirOk && gs && gs.hasRemote);
+  if (el.btnKpPush) el.btnKpPush.hidden = !dirOk;
+  if (el.btnKpSyncModal) el.btnKpSyncModal.hidden = !dirOk;
 }
 
 function openKanbanProjectDetail(projectId) {
@@ -2666,6 +2762,36 @@ el.projectList.addEventListener('click', async (event) => {
     }
     return;
   }
+  const cloneCardBtn = event.target.closest('[data-proj-clone-card]');
+  if (cloneCardBtn) {
+    const p = projectById(cloneCardBtn.dataset.projCloneCard);
+    if (p) await quickCloneCardProject(p, cloneCardBtn);
+    return;
+  }
+  const packBtn = event.target.closest('[data-proj-pack]');
+  if (packBtn) {
+    const p = projectById(packBtn.dataset.projPack);
+    if (p) await quickPackProject(p, 'local');
+    return;
+  }
+  const pullBtn = event.target.closest('[data-proj-pull]');
+  if (pullBtn) {
+    const p = projectById(pullBtn.dataset.projPull);
+    if (p) await quickPullProject(p, pullBtn);
+    return;
+  }
+  const pushBtn = event.target.closest('[data-proj-push]');
+  if (pushBtn) {
+    const p = projectById(pushBtn.dataset.projPush);
+    if (p) await quickPushProject(p, pushBtn);
+    return;
+  }
+  const syncModalBtn = event.target.closest('[data-proj-sync-modal]');
+  if (syncModalBtn) {
+    const p = projectById(syncModalBtn.dataset.projSyncModal);
+    if (p) openProjSyncModal(p);
+    return;
+  }
   const detailBtn = event.target.closest('[data-proj-detail]');
   if (detailBtn) {
     openKanbanProjectDetail(detailBtn.dataset.projDetail);
@@ -3062,6 +3188,9 @@ document.addEventListener('drop', async (event) => {
   dragDepth = 0;
   el.mesDrop.classList.remove('is-over');
   if (el.ktEditModal && !el.ktEditModal.hidden) return;
+  if (el.giteeCfgModal && !el.giteeCfgModal.hidden) return;
+  if (el.giteeCloudModal && !el.giteeCloudModal.hidden) return;
+  if (el.projSyncModal && !el.projSyncModal.hidden) return;
   const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
   if (!file) return;
   if (!needBridge('导入文件')) return;
@@ -3293,10 +3422,740 @@ if (el.btnCloudConflicts) {
   });
 }
 
+/* ---------------- 项目级跨电脑 Gitee 同步 & 多 Agent 交接控制 ---------------- */
+
+let activeSyncProjectId = null;
+let cachedCloudRepos = [];
+let lastPendingPushOpts = {};
+
+function applyKanbanFromSyncRes(res) {
+  if (res && res.kanban && Array.isArray(res.kanban.projects)) {
+    kanbanData = {
+      version: res.kanban.version || 3,
+      updatedAt: res.kanban.updatedAt || '',
+      projects: res.kanban.projects,
+      tasks: Array.isArray(res.kanban.tasks) ? res.kanban.tasks : [],
+      archived: Array.isArray(res.kanban.archived) ? res.kanban.archived : [],
+    };
+    renderKanban();
+  }
+}
+
+async function refreshGiteeHeaderButton() {
+  if (!bridge || !bridge.gitSyncGetConfig || !el.btnProjGiteeCfg) return;
+  try {
+    const res = await bridge.gitSyncGetConfig();
+    if (!res || !res.ok || !res.config) return;
+    const cfg = res.config;
+    if (cfg.hasToken && cfg.giteeUsername) {
+      el.btnProjGiteeCfg.textContent = `Gitee: @${cfg.giteeUsername}`;
+    } else if (cfg.hasToken) {
+      el.btnProjGiteeCfg.textContent = 'Gitee 已连接';
+    } else {
+      el.btnProjGiteeCfg.textContent = '设置 Gitee';
+    }
+  } catch (_) {}
+}
+
+function setStatusBanner(node, text, tone = '') {
+  if (!node) return;
+  node.textContent = text;
+  node.classList.remove('is-ok', 'is-err');
+  if (tone === 'ok') node.classList.add('is-ok');
+  if (tone === 'err') node.classList.add('is-err');
+}
+
+async function openGiteeConfigModal() {
+  if (!needBridge('Gitee 账号设置') || !bridge.gitSyncGetConfig || !el.giteeCfgModal) return;
+  el.giteeCfgModal.hidden = false;
+  el.gcfgToken.value = '';
+  setStatusBanner(el.gcfgStatusBar, '正在读取本机 Git 与 Gitee 令牌状态…');
+
+  const res = await bridge.gitSyncGetConfig();
+  if (!res || !res.ok || !res.config) {
+    setStatusBanner(el.gcfgStatusBar, '读取配置失败', 'err');
+    return;
+  }
+  const cfg = res.config;
+  el.gcfgMachine.value = cfg.machineName || '';
+  if (cfg.defaultAgent) el.gcfgAgent.value = cfg.defaultAgent;
+  el.gcfgUser.value = cfg.giteeUsername || '';
+  el.gcfgEmail.value = cfg.giteeEmail || '';
+  el.gcfgGitExe.value = cfg.gitExe || '';
+  el.gcfgGitDetected.textContent = cfg.gitAvailable
+    ? `已就绪 Git：${cfg.detectedGitExe}`
+    : '未检测到本机 Git，请点击「浏览 git.exe」选择便携版 PortableGit';
+
+  if (cfg.hasToken) {
+    const srcText = cfg.tokenSource === 'external' ? '已自动继承互通便携包凭据' : '已通过 Windows DPAPI 本机加密保存';
+    setStatusBanner(
+      el.gcfgStatusBar,
+      `Gitee 令牌已就绪（${srcText}${cfg.giteeUsername ? ` · 账号 @${cfg.giteeUsername}` : ''}）。可点「测试连接」验证。`,
+      'ok'
+    );
+  } else {
+    setStatusBanner(
+      el.gcfgStatusBar,
+      '尚未配置 Gitee 私人令牌。请在 Gitee「设置 → 私人令牌」生成勾选 projects 权限的令牌并粘贴保存。'
+    );
+  }
+}
+
+function closeGiteeConfigModal() {
+  if (el.giteeCfgModal) el.giteeCfgModal.hidden = true;
+}
+
+if (el.btnProjGiteeCfg) el.btnProjGiteeCfg.addEventListener('click', openGiteeConfigModal);
+if (el.btnGcfgClose) el.btnGcfgClose.addEventListener('click', closeGiteeConfigModal);
+if (el.btnGcfgCancel) el.btnGcfgCancel.addEventListener('click', closeGiteeConfigModal);
+if (el.giteeCfgModal) {
+  el.giteeCfgModal.addEventListener('click', (event) => {
+    if (event.target === el.giteeCfgModal) closeGiteeConfigModal();
+  });
+}
+
+if (el.btnGcfgPickGit) {
+  el.btnGcfgPickGit.addEventListener('click', async () => {
+    if (!needBridge('选择 Git') || !bridge.gitSyncPickGit) return;
+    const res = await bridge.gitSyncPickGit();
+    if (!res || res.canceled) return;
+    if (res.ok && res.config) {
+      el.gcfgGitExe.value = res.config.gitExe || '';
+      el.gcfgGitDetected.textContent = res.config.gitAvailable
+        ? `已就绪 Git：${res.config.detectedGitExe}`
+        : '所选路径无法执行，请确认选择了 git.exe';
+      toast('已更新 Git 可执行文件路径');
+    }
+  });
+}
+
+if (el.btnGcfgTest) {
+  el.btnGcfgTest.addEventListener('click', async () => {
+    if (!needBridge('测试 Gitee 连接') || !bridge.gitSyncTestToken) return;
+    el.btnGcfgTest.disabled = true;
+    el.btnGcfgTest.textContent = '连接中…';
+    setStatusBanner(el.gcfgStatusBar, '正在连接 Gitee OpenAPI 验证令牌…');
+    try {
+      const res = await bridge.gitSyncTestToken({ token: el.gcfgToken.value.trim() });
+      if (res && res.ok) {
+        if (res.login && !el.gcfgUser.value.trim()) {
+          el.gcfgUser.value = res.login;
+        }
+        setStatusBanner(el.gcfgStatusBar, res.message || `连接成功：@${res.login}`, 'ok');
+        toast(res.message || 'Gitee 连接验证成功');
+        refreshGiteeHeaderButton();
+      } else {
+        setStatusBanner(el.gcfgStatusBar, (res && res.error) || 'Gitee 验证失败', 'err');
+        toast((res && res.error) || 'Gitee 验证失败');
+      }
+    } finally {
+      el.btnGcfgTest.disabled = false;
+      el.btnGcfgTest.textContent = '测试连接';
+    }
+  });
+}
+
+if (el.giteeCfgForm) {
+  el.giteeCfgForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!needBridge('保存 Gitee 设置') || !bridge.gitSyncSaveConfig) return;
+    const res = await bridge.gitSyncSaveConfig({
+      machineName: el.gcfgMachine.value.trim(),
+      defaultAgent: el.gcfgAgent.value,
+      giteeUsername: el.gcfgUser.value.trim(),
+      giteeEmail: el.gcfgEmail.value.trim(),
+      giteeToken: el.gcfgToken.value.trim(),
+      gitExe: el.gcfgGitExe.value.trim(),
+    });
+    if (res && res.ok) {
+      el.gcfgToken.value = '';
+      await refreshGiteeHeaderButton();
+      closeGiteeConfigModal();
+      toast('Gitee 账号与本机 Agent 设置已加密保存');
+    } else {
+      toast((res && res.error) || '保存失败');
+    }
+  });
+}
+
+function renderGiteeCloudList() {
+  if (!el.giteeCloudList) return;
+  const kw = (el.gcloudFilter ? el.gcloudFilter.value : '').trim().toLowerCase();
+  const list = kw
+    ? cachedCloudRepos.filter(
+        (r) =>
+          String(r.name || '').toLowerCase().includes(kw) ||
+          String(r.fullName || '').toLowerCase().includes(kw) ||
+          String(r.description || '').toLowerCase().includes(kw)
+      )
+    : cachedCloudRepos;
+
+  if (!list.length) {
+    el.giteeCloudList.innerHTML = `<p class="empty">${cachedCloudRepos.length ? '没有匹配的云端仓库' : '暂无仓库，请先确认已保存 Gitee 私人令牌'}</p>`;
+    return;
+  }
+
+  el.giteeCloudList.innerHTML = list
+    .map((r) => {
+      const privBadge = r.private
+        ? '<span class="proj-git-badge is-synced">私有</span>'
+        : '<span class="proj-git-badge">公开</span>';
+      const actionHtml = r.localExists
+        ? `<span class="proj-bridge-badge is-linked" title="${escapeHtml(r.localPath || '')}">本机已有</span>`
+        : `<button class="primary-btn" type="button" data-cloud-clone-url="${escapeHtml(r.cloneUrl)}" data-cloud-clone-name="${escapeHtml(r.name || r.path)}">一键拉取到本机</button>`;
+      return `<div class="gitee-repo-row">
+        <div class="gitee-repo-main">
+          <div class="gitee-repo-title">
+            <span>${escapeHtml(r.name || r.fullName)}</span>
+            ${privBadge}
+            <span class="card-hint">${escapeHtml(r.fullName || '')}</span>
+          </div>
+          <div class="gitee-repo-desc">${escapeHtml(r.description || r.cloneUrl)}</div>
+        </div>
+        <div>${actionHtml}</div>
+      </div>`;
+    })
+    .join('');
+}
+
+async function loadGiteeCloudRepos() {
+  if (!needBridge('读取云端仓库') || !bridge.gitSyncListRemote) return;
+  if (el.giteeCloudList) {
+    el.giteeCloudList.innerHTML = '<p class="empty">正在从 Gitee 读取你的私有与协同仓库列表…</p>';
+  }
+  const res = await bridge.gitSyncListRemote();
+  if (!res || !res.ok) {
+    if (el.giteeCloudList) {
+      el.giteeCloudList.innerHTML = `<p class="empty">${escapeHtml((res && res.error) || '读取失败')}</p>`;
+    }
+    if (res && res.authRequired) {
+      toast(res.error || '请先配置 Gitee 私人令牌');
+      closeGiteeCloudModal();
+      openGiteeConfigModal();
+    }
+    return;
+  }
+  if (el.gcloudSub && res.projectsRoot) {
+    el.gcloudSub.textContent = `拉取后的项目会自动存入 ${res.projectsRoot} 并出现在工作台「项目」卡片中`;
+  }
+  cachedCloudRepos = Array.isArray(res.repos) ? res.repos : [];
+  renderGiteeCloudList();
+}
+
+function openGiteeCloudModal() {
+  if (!needBridge('从 Gitee 拉取项目') || !el.giteeCloudModal) return;
+  el.giteeCloudModal.hidden = false;
+  loadGiteeCloudRepos();
+}
+
+function closeGiteeCloudModal() {
+  if (el.giteeCloudModal) el.giteeCloudModal.hidden = true;
+}
+
+if (el.btnProjGiteeCloud) el.btnProjGiteeCloud.addEventListener('click', openGiteeCloudModal);
+if (el.btnGcloudClose) el.btnGcloudClose.addEventListener('click', closeGiteeCloudModal);
+if (el.btnGcloudRefresh) el.btnGcloudRefresh.addEventListener('click', loadGiteeCloudRepos);
+if (el.gcloudFilter) el.gcloudFilter.addEventListener('input', renderGiteeCloudList);
+if (el.giteeCloudModal) {
+  el.giteeCloudModal.addEventListener('click', (event) => {
+    if (event.target === el.giteeCloudModal) closeGiteeCloudModal();
+  });
+}
+
+async function executeCloneRepo(remoteUrl, folderName, triggerBtn = null) {
+  if (!needBridge('克隆项目') || !bridge.gitSyncClone) return;
+  const origText = triggerBtn ? triggerBtn.textContent : '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = '拉取中…';
+  }
+  try {
+    const res = await bridge.gitSyncClone({ remoteUrl, folderName });
+    if (res && res.ok) {
+      applyKanbanFromSyncRes(res);
+      toast(res.message || '已成功拉取到本机');
+      if (el.giteeCloudModal && !el.giteeCloudModal.hidden) {
+        await loadGiteeCloudRepos();
+      }
+      if (res.dirPath && bridge.gitSyncPack) {
+        await bridge.gitSyncPack({ dirPath: res.dirPath, target: 'local', copyToClipboard: true });
+      }
+    } else {
+      toast((res && res.error) || '克隆失败');
+      if (res && res.authRequired) {
+        closeGiteeCloudModal();
+        openGiteeConfigModal();
+      }
+    }
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origText;
+    }
+  }
+}
+
+if (el.giteeCloudList) {
+  el.giteeCloudList.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-cloud-clone-url]');
+    if (!btn) return;
+    executeCloneRepo(btn.dataset.cloudCloneUrl, btn.dataset.cloudCloneName || '', btn);
+  });
+}
+
+if (el.btnGcloudManualClone) {
+  el.btnGcloudManualClone.addEventListener('click', () => {
+    const url = el.gcloudManualUrl ? el.gcloudManualUrl.value.trim() : '';
+    const folder = el.gcloudManualFolder ? el.gcloudManualFolder.value.trim() : '';
+    if (!url) {
+      toast('请先粘贴 Gitee 仓库克隆地址');
+      return;
+    }
+    executeCloneRepo(url, folder, el.btnGcloudManualClone);
+  });
+}
+
+async function quickCloneCardProject(project, btn) {
+  const remoteUrl = (project.gitSync && project.gitSync.remoteUrl) || project.gitRemoteUrl || '';
+  if (!remoteUrl) {
+    toast('该项目没有记录云端仓库地址');
+    return;
+  }
+  await executeCloneRepo(remoteUrl, project.name || '', btn);
+}
+
+async function quickPackProject(project, target = 'local') {
+  if (!needBridge('复制交接词') || !bridge.gitSyncPack) return;
+  const res = await bridge.gitSyncPack({
+    projectId: project.id,
+    dirPath: project.dirPath,
+    target,
+    copyToClipboard: true,
+  });
+  if (res && res.ok) {
+    toast(res.message || '已复制 AI 交接词到剪贴板');
+    scanLocalProjects({ showToast: false });
+  } else {
+    toast((res && res.error) || '生成交接词失败');
+  }
+}
+
+async function quickPullProject(project, btn = null) {
+  if (!needBridge('从 Gitee 拉取') || !bridge.gitSyncPull) return;
+  const orig = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '拉取中…';
+  }
+  try {
+    const res = await bridge.gitSyncPull({
+      projectId: project.id,
+      dirPath: project.dirPath,
+      target: 'local',
+      copyPrompt: true,
+    });
+    if (res && res.ok) {
+      applyKanbanFromSyncRes(res);
+      toast(res.message || '已拉取最新代码并复制交接词');
+    } else {
+      toast((res && res.error) || '拉取失败');
+      if (res && res.authRequired) openGiteeConfigModal();
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+}
+
+async function quickPushProject(project, btn = null) {
+  if (!needBridge('上传 Gitee') || !bridge.gitSyncPush) return;
+  const gs = project.gitSync || null;
+  if (!gs || !gs.hasRemote) {
+    openProjSyncModal(project, { focusRemoteSetup: true });
+    return;
+  }
+  const orig = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '上传中…';
+  }
+  try {
+    const res = await bridge.gitSyncPush({
+      projectId: project.id,
+      dirPath: project.dirPath,
+    });
+    if (res && res.ok) {
+      applyKanbanFromSyncRes(res);
+      toast(res.message || '已安全上传到 Gitee 私有云');
+    } else if (res && res.authRequired) {
+      toast(res.error || '请先配置 Gitee 私人令牌');
+      openGiteeConfigModal();
+    } else if (res && (res.blocked || res.needRemoteSetup)) {
+      openProjSyncModal(project, { lastPushError: res });
+    } else {
+      toast((res && res.error) || '上传 Gitee 失败');
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+}
+
+function renderSyncBlockAlert(res) {
+  if (!el.psyncBlockAlert) return;
+  if (!res || !res.blocked || !res.security || !Array.isArray(res.security.errors)) {
+    el.psyncBlockAlert.hidden = true;
+    el.psyncBlockList.innerHTML = '';
+    el.psyncIsolateWrap.hidden = true;
+    return;
+  }
+  el.psyncBlockAlert.hidden = false;
+  el.psyncBlockTitle.textContent = `安全门禁拦截了 ${res.security.errors.length} 项风险文件（未上传 Git）：`;
+  el.psyncBlockList.innerHTML = res.security.errors
+    .slice(0, 12)
+    .map((e) => `<li><b>${escapeHtml(e.file)}</b>：${escapeHtml(e.detail)}</li>`)
+    .join('');
+  el.psyncIsolateWrap.hidden = !res.canAutoIsolate;
+}
+
+async function refreshProjSyncModalInspect(project, opts = {}) {
+  if (!bridge || !bridge.gitSyncInspect || !project) return;
+  const info = await bridge.gitSyncInspect({
+    projectId: project.id,
+    dirPath: project.dirPath,
+    name: project.name,
+  });
+  if (!info || !info.ok) {
+    setStatusBanner(el.psyncStatusBar, (info && info.error) || '无法读取项目目录状态', 'err');
+    return;
+  }
+
+  if (el.psyncSlug && (!el.psyncSlug.value || opts.resetFields)) {
+    el.psyncSlug.value = info.suggestedSlug || '';
+  }
+  if (el.psyncRemoteInput && opts.resetFields) {
+    el.psyncRemoteInput.value = info.remoteUrl || '';
+  }
+
+  if (info.hasRemote) {
+    el.psyncRemotePill.textContent = `已绑定 · ${info.branch || 'master'}`;
+    el.psyncRemotePill.className = 'proj-git-badge is-synced';
+    el.psyncRemotePill.title = info.remoteUrl || '';
+    el.psyncRemoteSetup.hidden = !opts.showEditRemote;
+    el.psyncBoundActions.hidden = false;
+  } else {
+    el.psyncRemotePill.textContent = '尚未绑定 Gitee 仓库';
+    el.psyncRemotePill.className = 'proj-git-badge';
+    el.psyncRemoteSetup.hidden = false;
+    el.psyncBoundActions.hidden = true;
+  }
+
+  const parts = [
+    info.hasGit ? `本地 Git 分支：${info.branch || 'master'}` : '尚未初始化 Git（上传时自动初始化）',
+    `待提交改动：${info.dirtyCount || 0} 项`,
+    info.aheadCount ? `领先云端：${info.aheadCount} 次提交` : '',
+    info.lastCommit ? `最近提交：${info.lastCommit}` : '',
+    info.remoteUrl ? `远端：${info.remoteUrl}` : '点击下方「自动建私有库并上传」可一键绑定 Gitee 私有云',
+  ].filter(Boolean);
+  setStatusBanner(el.psyncStatusBar, parts.join(' ｜ '), info.hasRemote ? 'ok' : '');
+}
+
+async function openProjSyncModal(project, opts = {}) {
+  if (!needBridge('项目同步与备份') || !project || !el.projSyncModal) return;
+  activeSyncProjectId = project.id;
+  lastPendingPushOpts = {};
+  el.projSyncModal.hidden = false;
+  el.psyncTitle.textContent = `${project.code} · ${project.name} —— 跨电脑同步与多 Agent 交接`;
+  el.psyncPath.textContent = project.dirPath || '未关联本地目录';
+  if (el.psyncSummary) el.psyncSummary.value = '';
+  renderSyncBlockAlert(opts.lastPushError || null);
+
+  await refreshProjSyncModalInspect(project, { resetFields: true });
+  if (opts.focusRemoteSetup && el.psyncSlug) {
+    el.psyncSlug.focus();
+  }
+  if (opts.lastPushError && opts.lastPushError.error) {
+    setStatusBanner(el.psyncStatusBar, opts.lastPushError.error, 'err');
+  }
+}
+
+function closeProjSyncModal() {
+  if (el.projSyncModal) el.projSyncModal.hidden = true;
+  activeSyncProjectId = null;
+}
+
+function activeSyncProject() {
+  return activeSyncProjectId ? projectById(activeSyncProjectId) : null;
+}
+
+if (el.btnPsyncClose) el.btnPsyncClose.addEventListener('click', closeProjSyncModal);
+if (el.projSyncModal) {
+  el.projSyncModal.addEventListener('click', (event) => {
+    if (event.target === el.projSyncModal) closeProjSyncModal();
+  });
+}
+
+if (el.btnPsyncEditRemote) {
+  el.btnPsyncEditRemote.addEventListener('click', () => {
+    if (el.psyncRemoteSetup) {
+      el.psyncRemoteSetup.hidden = !el.psyncRemoteSetup.hidden;
+    }
+  });
+}
+
+async function runModalPush(extraOpts = {}, triggerBtn = null) {
+  const proj = activeSyncProject();
+  if (!proj || !bridge || !bridge.gitSyncPush) return;
+  const orig = triggerBtn ? triggerBtn.textContent : '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = '执行中…';
+  }
+  const reqPayload = {
+    projectId: proj.id,
+    dirPath: proj.dirPath,
+    summary: el.psyncSummary ? el.psyncSummary.value.trim() : '',
+    ...extraOpts,
+  };
+  if (!extraOpts.isolateBlockedFiles) {
+    lastPendingPushOpts = {
+      autoCreateRepo: Boolean(extraOpts.autoCreateRepo),
+      repoSlug: extraOpts.repoSlug || '',
+      remoteUrl: extraOpts.remoteUrl || '',
+      importText: extraOpts.importText || '',
+      sourceAgent: extraOpts.sourceAgent || '',
+    };
+  }
+  try {
+    setStatusBanner(el.psyncStatusBar, '正在执行安全门禁检查并同步至 Gitee 私有云…');
+    const res = await bridge.gitSyncPush(reqPayload);
+    if (res && res.ok) {
+      renderSyncBlockAlert(null);
+      if (el.psyncSummary) el.psyncSummary.value = '';
+      if (extraOpts.importText && el.psyncImportText) el.psyncImportText.value = '';
+      applyKanbanFromSyncRes(res);
+      const updatedProj = projectById(proj.id) || proj;
+      await refreshProjSyncModalInspect(updatedProj, { resetFields: true });
+      setStatusBanner(el.psyncStatusBar, res.message || '已同步到 Gitee 私有云', 'ok');
+      toast(res.message || '已同步到 Gitee 私有云');
+    } else {
+      renderSyncBlockAlert(res);
+      setStatusBanner(el.psyncStatusBar, (res && res.error) || '上传失败', 'err');
+      toast((res && res.error) || '上传失败');
+      if (res && res.authRequired) {
+        openGiteeConfigModal();
+      }
+    }
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = orig;
+    }
+  }
+}
+
+if (el.btnPsyncAutocreate) {
+  el.btnPsyncAutocreate.addEventListener('click', () => {
+    runModalPush(
+      { autoCreateRepo: true, repoSlug: el.psyncSlug ? el.psyncSlug.value.trim() : '' },
+      el.btnPsyncAutocreate
+    );
+  });
+}
+if (el.btnPsyncBindPush) {
+  el.btnPsyncBindPush.addEventListener('click', () => {
+    const url = el.psyncRemoteInput ? el.psyncRemoteInput.value.trim() : '';
+    if (!url) {
+      toast('请先填写 Gitee 私有仓库地址');
+      return;
+    }
+    runModalPush({ remoteUrl: url }, el.btnPsyncBindPush);
+  });
+}
+if (el.btnPsyncPush) {
+  el.btnPsyncPush.addEventListener('click', () => runModalPush({}, el.btnPsyncPush));
+}
+if (el.btnPsyncIsolatePush) {
+  el.btnPsyncIsolatePush.addEventListener('click', () => {
+    runModalPush({ ...lastPendingPushOpts, isolateBlockedFiles: true }, el.btnPsyncIsolatePush);
+  });
+}
+if (el.btnPsyncPull) {
+  el.btnPsyncPull.addEventListener('click', async () => {
+    const proj = activeSyncProject();
+    if (!proj) return;
+    await quickPullProject(proj, el.btnPsyncPull);
+    const updated = projectById(proj.id) || proj;
+    await refreshProjSyncModalInspect(updated);
+  });
+}
+if (el.btnPsyncPackLocal) {
+  el.btnPsyncPackLocal.addEventListener('click', () => {
+    const proj = activeSyncProject();
+    if (proj) quickPackProject(proj, 'local');
+  });
+}
+if (el.btnPsyncPackWeb) {
+  el.btnPsyncPackWeb.addEventListener('click', () => {
+    const proj = activeSyncProject();
+    if (proj) quickPackProject(proj, 'web');
+  });
+}
+if (el.btnPsyncImportClip) {
+  el.btnPsyncImportClip.addEventListener('click', async () => {
+    const proj = activeSyncProject();
+    if (!proj || !bridge || !bridge.gitSyncImportHandoff) return;
+    const res = await bridge.gitSyncImportHandoff({
+      projectId: proj.id,
+      dirPath: proj.dirPath,
+      fromClipboard: true,
+      sourceAgent: el.psyncImportAgent ? el.psyncImportAgent.value : '豆包工作',
+    });
+    if (res && res.ok) {
+      applyKanbanFromSyncRes(res);
+      setStatusBanner(el.psyncStatusBar, res.message, 'ok');
+      toast(res.message);
+    } else {
+      toast((res && res.error) || '剪贴板为空或导入失败');
+    }
+  });
+}
+if (el.btnPsyncImportBtn) {
+  el.btnPsyncImportBtn.addEventListener('click', async () => {
+    const proj = activeSyncProject();
+    if (!proj || !bridge || !bridge.gitSyncImportHandoff) return;
+    const text = el.psyncImportText ? el.psyncImportText.value.trim() : '';
+    if (!text) {
+      toast('请先粘贴网页 AI 输出的交接内容');
+      return;
+    }
+    const res = await bridge.gitSyncImportHandoff({
+      projectId: proj.id,
+      dirPath: proj.dirPath,
+      text,
+      sourceAgent: el.psyncImportAgent ? el.psyncImportAgent.value : '豆包工作',
+    });
+    if (res && res.ok) {
+      el.psyncImportText.value = '';
+      applyKanbanFromSyncRes(res);
+      await refreshProjSyncModalInspect(projectById(proj.id) || proj);
+      setStatusBanner(el.psyncStatusBar, res.message, 'ok');
+      toast(res.message);
+    } else {
+      toast((res && res.error) || '导入失败');
+    }
+  });
+}
+if (el.btnPsyncImportAndPush) {
+  el.btnPsyncImportAndPush.addEventListener('click', () => {
+    const text = el.psyncImportText ? el.psyncImportText.value.trim() : '';
+    if (!text) {
+      toast('请先粘贴网页 AI 输出的交接内容');
+      return;
+    }
+    runModalPush(
+      {
+        importText: text,
+        sourceAgent: el.psyncImportAgent ? el.psyncImportAgent.value : '豆包工作',
+      },
+      el.btnPsyncImportAndPush
+    );
+  });
+}
+
+async function runModalBackup(mode, btn) {
+  const proj = activeSyncProject();
+  if (!proj || !bridge || !bridge.gitSyncBackup) return;
+  const orig = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '打包中…';
+  }
+  try {
+    const res = await bridge.gitSyncBackup({ projectId: proj.id, dirPath: proj.dirPath, mode });
+    if (res && res.ok) {
+      setStatusBanner(el.psyncStatusBar, res.message, 'ok');
+      toast(res.message);
+    } else {
+      toast((res && res.error) || '备份失败');
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+}
+
+if (el.btnPsyncBakStd) {
+  el.btnPsyncBakStd.addEventListener('click', () => runModalBackup('standard', el.btnPsyncBakStd));
+}
+if (el.btnPsyncBakFull) {
+  el.btnPsyncBakFull.addEventListener('click', () => runModalBackup('full', el.btnPsyncBakFull));
+}
+if (el.btnPsyncOpenLp) {
+  el.btnPsyncOpenLp.addEventListener('click', async () => {
+    const proj = activeSyncProject();
+    if (!proj || !bridge || !bridge.gitSyncOpenPrivate) return;
+    const res = await bridge.gitSyncOpenPrivate({ projectId: proj.id, dirPath: proj.dirPath, backups: false });
+    if (res && !res.ok) toast(res.error || '打开目录失败');
+  });
+}
+if (el.btnPsyncOpenBak) {
+  el.btnPsyncOpenBak.addEventListener('click', async () => {
+    const proj = activeSyncProject();
+    if (!proj || !bridge || !bridge.gitSyncOpenPrivate) return;
+    const res = await bridge.gitSyncOpenPrivate({ projectId: proj.id, dirPath: proj.dirPath, backups: true });
+    if (res && !res.ok) toast(res.error || '打开备份目录失败');
+  });
+}
+
+/* 项目详情页顶部快捷按钮 */
+if (el.btnKpPack) {
+  el.btnKpPack.addEventListener('click', () => {
+    const proj = kanbanDetailProject();
+    if (proj) quickPackProject(proj, 'local');
+  });
+}
+if (el.btnKpPull) {
+  el.btnKpPull.addEventListener('click', () => {
+    const proj = kanbanDetailProject();
+    if (proj) quickPullProject(proj, el.btnKpPull);
+  });
+}
+if (el.btnKpPush) {
+  el.btnKpPush.addEventListener('click', () => {
+    const proj = kanbanDetailProject();
+    if (proj) quickPushProject(proj, el.btnKpPush);
+  });
+}
+if (el.btnKpSyncModal) {
+  el.btnKpSyncModal.addEventListener('click', () => {
+    const proj = kanbanDetailProject();
+    if (proj) openProjSyncModal(proj);
+  });
+}
+
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (el.imgLightbox && !el.imgLightbox.hidden) {
       closeLightbox();
+      return;
+    }
+    if (el.projSyncModal && !el.projSyncModal.hidden) {
+      closeProjSyncModal();
+      return;
+    }
+    if (el.giteeCloudModal && !el.giteeCloudModal.hidden) {
+      closeGiteeCloudModal();
+      return;
+    }
+    if (el.giteeCfgModal && !el.giteeCfgModal.hidden) {
+      closeGiteeConfigModal();
       return;
     }
     if (el.ktEditModal && !el.ktEditModal.hidden) {
@@ -3380,6 +4239,7 @@ function boot() {
   }
 
   loadCloudStatus();
+  refreshGiteeHeaderButton();
   if (bridge && bridge.onCloudUpdate) {
     bridge.onCloudUpdate((payload) => {
       if (!payload) return;
