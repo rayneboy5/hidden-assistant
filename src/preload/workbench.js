@@ -83,6 +83,20 @@ contextBridge.exposeInMainWorld('saintWorkbench', {
   gitSyncListRemote: () => ipcRenderer.invoke('workbench:gitsync-list-remote'),
   gitSyncClone: (payload) => ipcRenderer.invoke('workbench:gitsync-clone', payload || {}),
 
+  /* ---- 内置应用（质量工程工作站 / 语境流利学） ---- */
+  appsList: () => ipcRenderer.invoke('workbench:apps-list'),
+  appsOpenWindow: (payload) => ipcRenderer.invoke('workbench:apps-open-window', payload || {}),
+  appsCloseWindow: (payload) => ipcRenderer.invoke('workbench:apps-close-window', payload || {}),
+  appsOpenSource: (payload) => ipcRenderer.invoke('workbench:apps-open-source', payload || {}),
+  /** 应用 iframe 换页：{ appId, url, label, where: 'inline' | 'window' } */
+  onAppsNav: (callback) => {
+    ipcRenderer.on('workbench:apps-nav', (_event, payload) => callback(payload || {}));
+  },
+  /** 独立窗口开 / 关：{ appId, open, url } */
+  onAppsWindow: (callback) => {
+    ipcRenderer.on('workbench:apps-window', (_event, payload) => callback(payload || {}));
+  },
+
   minimize: () => ipcRenderer.send('workbench:minimize'),
   close: () => ipcRenderer.send('workbench:close'),
 

@@ -99,6 +99,18 @@ if (!fs.existsSync(runtimeSource)) {
   }
 }
 
+// apps/ 不进仓库（.gitignore）：本机打包前要先同步，否则装好的工作台里「质量工作站 / 英语学习」只会提示「还没同步」
+const unsyncedApps = require('../src/main/embedded-apps-catalog')
+  .listApps(path.join(ROOT, 'apps'))
+  .filter((item) => !item.installed)
+  .map((item) => item.id);
+if (unsyncedApps.length) {
+  const msg = `内置应用还没同步进 apps/（${unsyncedApps.join(', ')}）`;
+  // GitHub Actions 拉下来的仓库里本来就没有 apps/：照常出包，只是不带内置应用
+  if (process.env.CI === 'true') console.warn(`⚠ ${msg}，这次的安装包不带内置应用。`);
+  else fail(`${msg}，先执行 npm run sync:apps`);
+}
+
 const hasRcedit = fs.existsSync(RCEDIT);
 const hasMakensis = fs.existsSync(MAKENSIS);
 if (!hasRcedit || !hasMakensis) {
@@ -136,6 +148,10 @@ fs.mkdirSync(RESOURCES_APP, { recursive: true });
 for (const item of ['src', 'assets']) {
   copyDir(path.join(ROOT, item), path.join(RESOURCES_APP, item));
 }
+// apps/ 是内置应用（npm run sync:apps 同步进来的网页），主进程按 resources/app/apps 找；
+// CI 上没有这个目录，robocopy 找不到源目录会以 16 退出，所以只在有的时候复制
+const appsDir = path.join(ROOT, 'apps');
+if (fs.existsSync(appsDir)) copyDir(appsDir, path.join(RESOURCES_APP, 'apps'));
 const schemaFile = path.join(ROOT, 'supabase-schema.sql');
 if (fs.existsSync(schemaFile)) {
   fs.copyFileSync(schemaFile, path.join(RESOURCES_APP, 'supabase-schema.sql'));

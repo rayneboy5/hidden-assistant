@@ -2066,8 +2066,13 @@ const SCENES = {
   tools: '快捷方式',
   cloud: '账号与云同步',
   vault: '密码本',
+  'app-quality': '质量工作站',
+  'app-english': '英语学习',
   settings: '设置',
 };
+
+/** 内置应用页 → 应用 id（与主进程 embedded-apps-catalog 的 id 一致） */
+const APP_SCENES = { 'app-quality': 'quality', 'app-english': 'english' };
 
 function switchView(view) {
   if (!SCENES[view]) return;
@@ -2079,7 +2084,9 @@ function switchView(view) {
   });
   el.crumb.textContent = SCENES[view];
   el.scroll.scrollTop = 0;
+  el.scroll.classList.toggle('scroll--app', Boolean(APP_SCENES[view]));
 
+  if (APP_SCENES[view]) showEmbeddedApp(APP_SCENES[view]);
   if (view === 'kanban') loadKanban(true);
   if (view === 'projects') {
     loadKanban(false).then(() => scanLocalProjects({ showToast: false }));
@@ -3243,6 +3250,8 @@ document.addEventListener('drop', async (event) => {
   if (el.giteeCfgModal && !el.giteeCfgModal.hidden) return;
   if (el.giteeCloudModal && !el.giteeCloudModal.hidden) return;
   if (el.projSyncModal && !el.projSyncModal.hidden) return;
+  // 内置应用页上松手多半是没对准应用里的拖放区，不该被当成 MES 导入
+  if (APP_SCENES[currentScene()]) return;
   const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
   if (!file) return;
   if (!needBridge('导入文件')) return;
@@ -4220,6 +4229,501 @@ document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') runProjectAction('open-chat');
 });
 
+/* ============================================================
+ * 内置应用 —— 质量工程工作站 / 语境流利学
+ *
+ * 页面由主进程的 saint-app:// 协议提供，跑在 iframe 里：与 file:// 的工作台不同源，
+ * 拿不到 saintWorkbench 桥，也读不到工作台自己的 localStorage。
+ * 同一个应用同一时刻只活一份（工作台里或独立窗口里），两份页面会互相覆盖进度。
+ * ============================================================ */
+
+const APPS_MEMO_KEY = 'saint.workbench.apps.v1';
+const APP_FRAME_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-downloads';
+const APP_FRAME_ALLOW = 'microphone; autoplay; clipboard-read; clipboard-write; fullscreen';
+
+const APP_NOTICES = {
+  popped: {
+    title: '正在独立窗口里用',
+    text: '同一个应用只开一份，免得两边的进度互相覆盖。',
+    actions: [
+      { act: 'focus', label: '切到窗口', kind: 'primary' },
+      { act: 'dock', label: '收回到工作台', kind: 'ghost' },
+    ],
+  },
+  missing: {
+    title: '这个应用还没同步进工作台',
+    text: '在工作台项目目录运行 <code>npm run sync:apps</code>，再点右上角「刷新」。',
+  },
+  restart: {
+    title: '工作台刚升级，需要重开一次',
+    text: '从托盘图标选「退出」，再重新打开工作台。',
+  },
+  preview: {
+    title: '浏览器预览里用不了',
+    text: '内置应用要在桌面版工作台里打开。',
+  },
+};
+
+/** 主进程给的清单：listApps() 的结果，外加 windowOpen / lastUrl */
+let embeddedApps = [];
+let embeddedAppsLoading = null;
+/** 清单没拿到：多半是主进程还是升级前的旧版（没接内置应用的 IPC），该提示重开而不是「还没同步」 */
+let embeddedAppsFailed = false;
+/** appId → iframe：第一次进页面才建，切走不销毁，回来接着用 */
+const appFrames = new Map();
+/** 正在独立窗口里开着的 appId */
+const appPopped = new Set();
+/** appId → { url, label, at }：上次停在哪一页，下次打开接着看 */
+let appsMemo = loadAppsMemo();
+
+function loadAppsMemo() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(APPS_MEMO_KEY) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveAppsMemo() {
+  try {
+    localStorage.setItem(APPS_MEMO_KEY, JSON.stringify(appsMemo));
+  } catch (_) {}
+}
+
+function appById(appId) {
+  return embeddedApps.find((app) => app.id === appId) || null;
+}
+
+function currentScene() {
+  const active = document.querySelector('.view.is-active');
+  return active ? active.dataset.scene : '';
+}
+
+function sceneOfApp(appId) {
+  return Object.keys(APP_SCENES).find((scene) => APP_SCENES[scene] === appId) || '';
+}
+
+function isAppVisible(appId) {
+  return Boolean(appId) && currentScene() === sceneOfApp(appId);
+}
+
+function appSection(appId) {
+  return document.querySelector(`.view--app[data-app="${appId}"]`);
+}
+
+function appHost(appId) {
+  const section = appSection(appId);
+  return section ? section.querySelector('[data-app-host]') : null;
+}
+
+/** 只认这个应用自己的页面地址；主进程报上来的地址已经去掉了查询串和锚点 */
+function isOwnAppUrl(appId, url) {
+  return typeof url === 'string' && url.startsWith(`saint-app://${appId}/`) && !/[?#]/.test(url);
+}
+
+function appPageUrl(app, file) {
+  return app.baseUrl + String(file).split('/').map(encodeURIComponent).join('/');
+}
+
+/** 入口页或清单里的模块页；同步后被删掉的页面不再拿来恢复，免得一打开就是 Not Found */
+function isKnownAppPage(app, url) {
+  if (url === app.entryUrl) return true;
+  return (app.modules || []).some((item) => appPageUrl(app, item.file) === url);
+}
+
+function appResumeUrl(app) {
+  const memo = appsMemo[app.id];
+  const candidates = [app.lastUrl, memo && memo.url];
+  return candidates.find((url) => isOwnAppUrl(app.id, url) && isKnownAppPage(app, url)) || app.entryUrl;
+}
+
+function rememberAppUrl(appId, url, label) {
+  appsMemo[appId] = { url, label: String(label || ''), at: new Date().toISOString() };
+  saveAppsMemo();
+}
+
+function ensureEmbeddedApps(force = false) {
+  if (!bridge || !bridge.appsList) return Promise.resolve(embeddedApps);
+  if (embeddedAppsLoading) return embeddedAppsLoading;
+  if (embeddedApps.length && !force) return Promise.resolve(embeddedApps);
+  embeddedAppsLoading = bridge
+    .appsList()
+    .then((res) => {
+      embeddedAppsFailed = !(res && res.ok && Array.isArray(res.apps));
+      if (!embeddedAppsFailed) {
+        embeddedApps = res.apps;
+        embeddedApps.forEach((app) => {
+          if (Boolean(app.windowOpen) !== appPopped.has(app.id)) setAppPopped(app.id, Boolean(app.windowOpen));
+        });
+      }
+      return embeddedApps;
+    })
+    .catch(() => {
+      embeddedAppsFailed = true;
+      return embeddedApps;
+    })
+    .finally(() => {
+      embeddedAppsLoading = null;
+    });
+  return embeddedAppsLoading;
+}
+
+function appMetaLine(app) {
+  if (!app.installed) return '还没同步进工作台';
+  const parts = [];
+  if (app.version) parts.push(`v${app.version}`);
+  const moduleCount = (app.modules || []).filter((item) => item.file !== app.entry).length;
+  if (moduleCount) parts.push(`${moduleCount} 个模块`);
+  if (app.syncedAt) parts.push(`${app.syncedAt} 同步`);
+  if (appPopped.has(app.id)) parts.push('在独立窗口里开着');
+  return parts.join(' · ');
+}
+
+function renderAppTiles() {
+  $$('[data-app-tile-sub]').forEach((node) => {
+    const appId = node.dataset.appTileSub;
+    if (!node.dataset.defaultText) node.dataset.defaultText = node.textContent;
+    const app = appById(appId);
+    const memo = appsMemo[appId];
+    let text = node.dataset.defaultText;
+    if (app && !app.installed) text = '还没同步进工作台';
+    else if (appPopped.has(appId)) text = '正在独立窗口里用';
+    else if (memo && memo.label) text = `上次停在：${memo.label}`;
+    node.textContent = text;
+  });
+}
+
+function renderAppChrome(appId) {
+  const section = appSection(appId);
+  if (!section) return;
+  const app = appById(appId);
+  const popped = appPopped.has(appId);
+  const ready = Boolean(app && app.installed);
+
+  const meta = section.querySelector('[data-app-meta]');
+  if (meta) meta.textContent = app ? appMetaLine(app) : bridge && bridge.appsList && !embeddedAppsFailed ? '正在读取…' : '—';
+
+  section.querySelectorAll('.app-tools [data-app-act]').forEach((btn) => {
+    const act = btn.dataset.appAct;
+    if (act === 'home') btn.disabled = popped || !ready;
+    if (act === 'reload') btn.disabled = popped;
+    if (act === 'popout') {
+      btn.disabled = !ready;
+      btn.textContent = popped ? '切到窗口' : '独立窗口';
+    }
+    if (act === 'source') btn.disabled = !app;
+  });
+
+  if (appId === 'quality') renderQualityJump(app, popped);
+  if (appId === 'english') renderEnglishFacts(app);
+}
+
+function renderQualityJump(app, popped) {
+  const select = $('#app-quality-jump');
+  if (!select) return;
+  const modules = app && app.installed ? app.modules || [] : [];
+  if (!modules.length) {
+    select.hidden = true;
+    return;
+  }
+  const signature = `${app.version}|${app.syncedAt}|${modules.length}`;
+  if (select.dataset.signature !== signature) {
+    const groups = new Map();
+    modules.forEach((item) => {
+      if (!groups.has(item.group)) groups.set(item.group, []);
+      groups.get(item.group).push(item);
+    });
+    select.innerHTML =
+      '<option value="">跳到模块…</option>' +
+      [...groups]
+        .map(([group, items]) => {
+          const options = items
+            .map((item) => `<option value="${escapeHtml(appPageUrl(app, item.file))}" title="${escapeHtml(item.sub)}">${escapeHtml(item.title)}</option>`)
+            .join('');
+          return `<optgroup label="${escapeHtml(group)}">${options}</optgroup>`;
+        })
+        .join('');
+    select.dataset.signature = signature;
+  }
+  select.hidden = false;
+  select.disabled = Boolean(popped);
+  syncQualityJump(appResumeUrl(app));
+}
+
+function syncQualityJump(url) {
+  const select = $('#app-quality-jump');
+  if (!select || select.hidden) return;
+  const hit = Array.from(select.options).some((opt) => opt.value && opt.value === url);
+  select.value = hit ? url : '';
+}
+
+function renderEnglishFacts(app) {
+  const list = $('#app-english-facts');
+  if (!list) return;
+  const stats = (app && app.stats) || {};
+  const facts = [
+    [stats.ieltsUnits, '雅思情景单元'],
+    [stats.ieltsAudio, '真人音频（句）'],
+    [stats.ieltsCoreWords, '雅思核心词'],
+    [stats.ieltsTopicWords, '雅思话题词'],
+    [stats.kaoyanLists, '考研词表'],
+    [stats.kaoyanWords, '考研词汇'],
+  ].filter(([count]) => Number(count) > 0);
+  list.innerHTML = facts.length
+    ? facts
+        .map(([count, label]) => `<li><b>${Number(count).toLocaleString('zh-CN')}</b><span>${escapeHtml(label)}</span></li>`)
+        .join('')
+    : '<li class="app-facts-empty">同步进工作台后，这里显示题库规模。</li>';
+}
+
+function renderAppNotice(appId, kind) {
+  const host = appHost(appId);
+  const notice = APP_NOTICES[kind];
+  if (!host || !notice) return;
+  const actions = (notice.actions || [])
+    .map((item) => {
+      const cls = item.kind === 'primary' ? 'primary-btn' : 'ghost-btn';
+      return `<button class="${cls}" type="button" data-app-act="${item.act}">${item.label}</button>`;
+    })
+    .join('');
+  host.innerHTML = `
+    <div class="app-notice">
+      <div class="app-notice-card">
+        <h3>${notice.title}</h3>
+        <p>${notice.text}</p>
+        ${actions ? `<div class="app-notice-actions">${actions}</div>` : ''}
+      </div>
+    </div>`;
+}
+
+function mountAppFrame(app, url) {
+  const host = appHost(app.id);
+  if (!host) return null;
+  const existing = appFrames.get(app.id);
+  if (existing && existing.isConnected) return existing;
+  const frame = document.createElement('iframe');
+  frame.className = 'app-frame';
+  frame.title = app.fullName || app.name;
+  // sandbox 不给 allow-top-navigation：应用页面导不走工作台本身
+  frame.setAttribute('sandbox', APP_FRAME_SANDBOX);
+  frame.setAttribute('allow', APP_FRAME_ALLOW);
+  frame.setAttribute('allowfullscreen', '');
+  frame.setAttribute('referrerpolicy', 'no-referrer');
+  frame.src = url;
+  host.replaceChildren(frame);
+  appFrames.set(app.id, frame);
+  return frame;
+}
+
+function unmountAppFrame(appId) {
+  const frame = appFrames.get(appId);
+  appFrames.delete(appId);
+  if (frame) frame.remove();
+}
+
+function updateAppCrumb(appId) {
+  if (!isAppVisible(appId)) return;
+  const scene = sceneOfApp(appId);
+  const memo = appsMemo[appId];
+  el.crumb.textContent = memo && memo.label ? `${SCENES[scene]} / ${memo.label}` : SCENES[scene];
+}
+
+function showEmbeddedApp(appId) {
+  renderAppChrome(appId);
+  updateAppCrumb(appId);
+  if (!bridge) {
+    renderAppNotice(appId, 'preview');
+    return;
+  }
+  if (!bridge.appsList) {
+    renderAppNotice(appId, 'restart');
+    return;
+  }
+  ensureEmbeddedApps().then(() => {
+    renderAppChrome(appId);
+    renderAppTiles();
+    if (!isAppVisible(appId)) return;
+    const app = appById(appId);
+    if (!app || !app.installed) {
+      unmountAppFrame(appId);
+      renderAppNotice(appId, !app && embeddedAppsFailed ? 'restart' : 'missing');
+      return;
+    }
+    if (appPopped.has(appId)) {
+      renderAppNotice(appId, 'popped');
+      return;
+    }
+    mountAppFrame(app, appResumeUrl(app));
+  });
+}
+
+/** 独立窗口开着时，工作台这边只留说明和「切到窗口 / 收回」 */
+function setAppPopped(appId, popped) {
+  const was = appPopped.has(appId);
+  if (popped) appPopped.add(appId);
+  else appPopped.delete(appId);
+
+  const dot = document.querySelector(`[data-app-dot="${appId}"]`);
+  if (dot) {
+    dot.classList.toggle('is-on', popped);
+    dot.title = popped ? '在独立窗口里开着' : '';
+  }
+  renderAppChrome(appId);
+  renderAppTiles();
+
+  if (popped) {
+    unmountAppFrame(appId);
+    renderAppNotice(appId, 'popped');
+  } else if (was && isAppVisible(appId)) {
+    showEmbeddedApp(appId);
+  }
+}
+
+function navigateApp(appId, url) {
+  const app = appById(appId);
+  if (!app || !app.installed || appPopped.has(appId) || !isOwnAppUrl(appId, url)) return;
+  const frame = appFrames.get(appId);
+  if (frame && frame.isConnected) {
+    frame.src = url;
+    return;
+  }
+  app.lastUrl = url;
+  showEmbeddedApp(appId);
+}
+
+function reloadApp(appId) {
+  if (appPopped.has(appId)) return;
+  // 顺手重读清单：刚跑完 npm run sync:apps 时，版本号与模块列表跟着更新
+  ensureEmbeddedApps(true).then(() => {
+    const app = appById(appId);
+    const frame = appFrames.get(appId);
+    if (app && app.installed && frame && frame.isConnected) {
+      // 跨源拿不到 contentWindow.location，重设 src 就是重载当前页
+      frame.src = appResumeUrl(app);
+    } else {
+      showEmbeddedApp(appId);
+    }
+  });
+}
+
+async function popOutApp(appId) {
+  if (!needBridge('独立窗口') || !bridge.appsOpenWindow) return;
+  const app = appById(appId);
+  if (!app || !app.installed) return;
+  const url = appResumeUrl(app);
+  // 先撤掉工作台里这一份，独立窗口再加载：同一时刻只让一份页面读写进度
+  unmountAppFrame(appId);
+  renderAppNotice(appId, 'popped');
+  try {
+    const res = await bridge.appsOpenWindow({ appId, url });
+    if (res && res.ok) {
+      setAppPopped(appId, true);
+      return;
+    }
+    toast((res && res.error) || '独立窗口没开成');
+  } catch (_) {
+    toast('独立窗口没开成');
+  }
+  if (isAppVisible(appId)) showEmbeddedApp(appId);
+}
+
+async function focusAppWindow(appId) {
+  if (!bridge || !bridge.appsOpenWindow) return;
+  try {
+    const res = await bridge.appsOpenWindow({ appId });
+    if (!res || !res.ok) toast((res && res.error) || '找不到独立窗口');
+  } catch (_) {
+    toast('找不到独立窗口');
+  }
+}
+
+async function dockApp(appId) {
+  if (!bridge || !bridge.appsCloseWindow) return;
+  try {
+    const res = await bridge.appsCloseWindow({ appId });
+    // 窗口早就不在了就不会再有关窗通知，这里直接放回工作台；否则等通知到了再挂，免得两份同时活着
+    if (res && res.ok && !res.wasOpen) setAppPopped(appId, false);
+  } catch (_) {
+    toast('收回失败');
+  }
+}
+
+async function openAppSource(appId) {
+  if (!needBridge('打开源文件夹') || !bridge.appsOpenSource) return;
+  try {
+    const res = await bridge.appsOpenSource({ appId });
+    if (!res || !res.ok) toast((res && res.error) || '打不开源文件夹');
+  } catch (_) {
+    toast('打不开源文件夹');
+  }
+}
+
+function onAppAction(appId, act) {
+  const app = appById(appId);
+  if (act === 'home') {
+    if (app) navigateApp(appId, app.entryUrl);
+  } else if (act === 'reload') {
+    reloadApp(appId);
+  } else if (act === 'popout' || act === 'focus') {
+    if (appPopped.has(appId)) focusAppWindow(appId);
+    else popOutApp(appId);
+  } else if (act === 'dock') {
+    dockApp(appId);
+  } else if (act === 'source') {
+    openAppSource(appId);
+  }
+}
+
+/** 工作台里或独立窗口里，应用每换一页主进程报一次 */
+function onAppNavigated(payload) {
+  const appId = String((payload && payload.appId) || '');
+  if (!sceneOfApp(appId) || !isOwnAppUrl(appId, payload.url)) return;
+  rememberAppUrl(appId, payload.url, payload.label);
+  const app = appById(appId);
+  if (app) app.lastUrl = payload.url;
+  if (appId === 'quality') syncQualityJump(payload.url);
+  updateAppCrumb(appId);
+  renderAppTiles();
+}
+
+function initEmbeddedApps() {
+  $$('.view--app').forEach((section) => {
+    const appId = section.dataset.app;
+    section.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-app-act]');
+      if (!btn || btn.disabled) return;
+      onAppAction(appId, btn.dataset.appAct);
+    });
+  });
+  $$('[data-open-app]').forEach((tile) => {
+    tile.addEventListener('click', () => switchView(tile.dataset.openApp));
+  });
+  const jump = $('#app-quality-jump');
+  if (jump) {
+    jump.addEventListener('change', () => {
+      if (jump.value) navigateApp('quality', jump.value);
+    });
+  }
+
+  if (bridge && bridge.onAppsNav) bridge.onAppsNav(onAppNavigated);
+  if (bridge && bridge.onAppsWindow) {
+    bridge.onAppsWindow((payload) => {
+      const appId = String((payload && payload.appId) || '');
+      if (!sceneOfApp(appId)) return;
+      const app = appById(appId);
+      if (app && isOwnAppUrl(appId, payload.url)) app.lastUrl = payload.url;
+      setAppPopped(appId, Boolean(payload.open));
+    });
+  }
+
+  renderAppTiles();
+  ensureEmbeddedApps().then(() => {
+    renderAppTiles();
+    Object.values(APP_SCENES).forEach((appId) => renderAppChrome(appId));
+  });
+}
+
 /* ---------------- 启动 ---------------- */
 
 function boot() {
@@ -4312,6 +4816,9 @@ function boot() {
 
   /* ---------------- 零知识加密密码本 ---------------- */
   initPasswordVaultUi();
+
+  // 内置应用：首页入口、独立窗口状态；iframe 等第一次点进去再建
+  initEmbeddedApps();
 
   // 主进程回填项目版本 / 面板状态（拿不到就保持默认文案）
   if (bridge && bridge.getInfo) {

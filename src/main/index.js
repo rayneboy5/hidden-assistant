@@ -48,6 +48,7 @@ const { buildTranslatePrompt, normalizeRadialActions } = require('./selection-ge
 const { radialSubmenu } = require('./radial-menu');
 const autolaunch = require('./autolaunch');
 const { runSelfTest } = require('./selftest');
+const { createEmbeddedApps, registerScheme: registerEmbeddedAppScheme } = require('./embedded-apps');
 
 /**
  * 开关既支持命令行参数，也支持环境变量。
@@ -76,10 +77,14 @@ if (IS_SELFTEST || IS_DEMO) {
   app.setPath('userData', path.join(app.getPath('temp'), 'deepseek-floatball-selftest'));
 }
 
+// 内置应用的 saint-app:// 协议只能在 ready 之前声明权限
+registerEmbeddedAppScheme();
+
 const bootAt = Date.now();
 
 let wm = null;
 let wb = null;
+let embeddedApps = null;
 let trayRef = null;
 let clipWatcher = null;
 let selectionRef = null;
@@ -144,6 +149,7 @@ async function quitApp(code = 0) {
   await flushBeforeQuit();
   if (trayRef && trayRef.tray && !trayRef.tray.isDestroyed()) trayRef.tray.destroy();
   if (stockRef) stockRef.destroy();
+  if (embeddedApps) embeddedApps.destroy();
   if (wb) wb.destroy();
   if (wm) wm.destroy();
   if (selectionRef) selectionRef.destroy();
@@ -446,6 +452,7 @@ function isOurWindow(point) {
     wb && wb.getSidebar(),
     stockRef && stockRef.getPanelWindow(),
     stockRef && stockRef.getMiniWindow(),
+    ...(embeddedApps ? embeddedApps.getWindows() : []),
   ]
     .filter((win) => win && !win.isDestroyed() && win.isVisible())
     .some((win) => {
@@ -851,6 +858,19 @@ async function boot() {
   wm.setMainOnTop(state.mainOnTop === true);
   wm.createPanel();
 
+  // 内置应用（质量工程工作站 / 语境流利学）：协议要在工作台加载前接好，iframe 的第一次请求才有人接
+  embeddedApps = createEmbeddedApps({
+    appsRoot: path.join(__dirname, '..', '..', 'apps'),
+    rendererRoot: path.join(__dirname, '..', 'renderer'),
+    iconPath: path.join(__dirname, '..', '..', 'assets', 'icon.png'),
+    getWorkbenchContents: () => {
+      const win = wb && wb.getWindow();
+      return win && !win.isDestroyed() ? win.webContents : null;
+    },
+  });
+  embeddedApps.registerProtocol();
+  embeddedApps.registerIpc();
+
   // 工作台：面板左侧的悬浮入口 + 无边框工作台窗口（坐标由主进程算，入口跟着面板走）
   wb = createWorkbench({
     // 允许用环境变量换端口：跑第二个实例做联调时，别跟日常那个抢 17321
@@ -876,6 +896,7 @@ async function boot() {
     },
     getPrefs,
     setPref,
+    embeddedApps,
   });
   wb.registerIpc();
   wm.onPanelRectChange((snapshot) => {

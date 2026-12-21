@@ -5,12 +5,12 @@
   "name": "个人工作台项目看板（隐藏式个人助手）",
   "status": "进行中",
   "progressMode": "subtasks",
-  "progress": 88,
-  "stage": "v2.3.0 已上线：工作台与手机端新增零知识 AES-256-GCM 加密密码本（支持 Supabase scope=vault 密文互通）",
+  "progress": 89,
+  "stage": "v2.4.0：质量工程工作站与英语学习（语境流利学）并入工作台「内置应用」，可内嵌或单开独立窗口",
   "summary": "无需另开独立同步工具，直接在工作台「项目」卡片一键上传/拉取 Gitee 私有库、自动建库、复制/导入四端 AI 交接词；并内置零知识加密密码本，主密码绝不落盘或上云。",
-  "nextStep": "重启本机隐藏式个人助手创建主密码试用密码本；如需发版到 GitHub 可运行 push-to-github.bat 推送 v2.3.0",
+  "nextStep": "托盘 → 退出后重开，在侧栏「内置应用」试用质量工作站与英语学习；两个源项目更新后跑 npm run sync:apps 再同步",
   "blocker": "",
-  "updatedAt": "2026-12-20",
+  "updatedAt": "2026-12-21",
   "owner": "saint",
   "subtasks": [
     {
@@ -58,6 +58,12 @@
     {
       "id": "sub-8",
       "title": "v2.3.0 新增桌面与手机端互通的零知识 AES-256-GCM 加密密码本",
+      "done": true,
+      "status": "done"
+    },
+    {
+      "id": "sub-9",
+      "title": "v2.4.0 质量工程工作站与英语学习并入工作台「内置应用」（npm run sync:apps 同步）",
       "done": true,
       "status": "done"
     }

@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <!-- frame-src 放行 http(s)：外链跳转要先走到主进程守卫（取消并交给系统浏览器），CSP 直接拦会把应用页换成错误页 -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; style-src 'self'; script-src 'self'; frame-src saint-app: https: http:;" />
+  <title>内置应用</title>
+  <link rel="stylesheet" href="app-host.css" />
+</head>
+<body>
+  <iframe id="app-frame" title="内置应用"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-downloads"
+          allow="microphone; autoplay; clipboard-read; clipboard-write; fullscreen"
+          allowfullscreen
+          referrerpolicy="no-referrer"></iframe>
+  <p class="host-error" id="host-error" hidden>打不开：这不是工作台里的内置应用地址。</p>
+  <script src="app-host.js"></script>
+</body>
+</html>

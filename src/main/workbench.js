@@ -304,6 +304,9 @@ function createWorkbench(options) {
       },
     });
 
+    // 内置应用跑在这个窗口的 iframe 里：限制它们的跳转与弹窗，并把换页报给渲染层
+    if (opts.embeddedApps) opts.embeddedApps.attachWorkbench(win.webContents);
+
     win.loadFile(path.join(rendererRoot, 'workbench', 'index.html'));
     win.center();
 

@@ -2,8 +2,9 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
+  <!-- frame-src 放行 http(s)：内置应用的外链跳转要先走到主进程守卫（取消并交给系统浏览器），CSP 直接拦会把应用页换成错误页 -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self';" />
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'; frame-src saint-app: https: http:;" />
   <title>Saint 的工作台</title>
   <link rel="stylesheet" href="workbench.css" />
 </head>
@@ -57,6 +58,18 @@
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.2" y="9" width="11.6" height="7.6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6.8 9V6.8a3.2 3.2 0 1 1 6.4 0V9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="10" cy="12.8" r="1.1" fill="currentColor"/></svg>
           <span>密码本</span>
           <em class="rail-vault-dot" id="rail-vault-dot" title="锁定状态"></em>
+        </button>
+
+        <div class="rail-group">内置应用</div>
+        <button class="rail-btn" data-view="app-quality">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.9 15.7 5v4.5c0 3.5-2.4 6.2-5.7 7.6-3.3-1.4-5.7-4.1-5.7-7.6V5L10 2.9Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="m7.3 10 1.9 1.9 3.6-3.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>质量工作站</span>
+          <em class="rail-app-dot" data-app-dot="quality"></em>
+        </button>
+        <button class="rail-btn" data-view="app-english">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m3.4 15.4 3.5-10.2 3.5 10.2M4.7 11.6h4.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.3 7.6a3.4 3.4 0 0 1 0 4.8M15.5 5.6a6.2 6.2 0 0 1 0 8.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span>英语学习</span>
+          <em class="rail-app-dot" data-app-dot="english"></em>
         </button>
       </nav>
 
@@ -134,6 +147,29 @@
               <span class="stat-dot" id="stat-dot"></span>
               <span class="stat-label" id="stat-status">正在连接…</span>
             </div>
+          </div>
+
+          <div class="app-tiles">
+            <button class="app-tile" type="button" data-open-app="app-quality">
+              <span class="app-mark app-mark--quality">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.9 15.7 5v4.5c0 3.5-2.4 6.2-5.7 7.6-3.3-1.4-5.7-4.1-5.7-7.6V5L10 2.9Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="m7.3 10 1.9 1.9 3.6-3.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <span class="app-tile-text">
+                <strong>质量工程工作站</strong>
+                <em data-app-tile-sub="quality">MES 周报 · 8D 智审 · PPAP · VDA 6.3 等模块</em>
+              </span>
+              <span class="app-tile-go">打开 →</span>
+            </button>
+            <button class="app-tile" type="button" data-open-app="app-english">
+              <span class="app-mark app-mark--english">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m3.4 15.4 3.5-10.2 3.5 10.2M4.7 11.6h4.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.3 7.6a3.4 3.4 0 0 1 0 4.8M15.5 5.6a6.2 6.2 0 0 1 0 8.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              </span>
+              <span class="app-tile-text">
+                <strong>语境流利学 · 英语</strong>
+                <em data-app-tile-sub="english">雅思 100 句跟读 · 考研词汇背诵</em>
+              </span>
+              <span class="app-tile-go">打开 →</span>
+            </button>
           </div>
 
           <div class="grid">
@@ -899,6 +935,67 @@
               <span>提示：复制密码后 20 秒自动清空剪贴板；隐藏或关闭工作台立即自动上锁。</span>
             </div>
             <div class="vault-list" id="vault-list"></div>
+          </div>
+        </section>
+
+        <!-- 内置应用：质量工程工作站（apps/quality，经 saint-app:// 提供） -->
+        <section class="view view--app" data-scene="app-quality" data-app="quality">
+          <div class="app-bar">
+            <div class="app-id">
+              <span class="app-mark app-mark--quality">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.9 15.7 5v4.5c0 3.5-2.4 6.2-5.7 7.6-3.3-1.4-5.7-4.1-5.7-7.6V5L10 2.9Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="m7.3 10 1.9 1.9 3.6-3.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <div class="app-id-text">
+                <h1>质量工程工作站</h1>
+                <p data-app-meta>—</p>
+              </div>
+            </div>
+            <div class="app-tools">
+              <select class="setting-select app-jump" id="app-quality-jump" title="跳到模块" hidden></select>
+              <button class="ghost-btn" type="button" data-app-act="home" title="回到总控门户">门户</button>
+              <button class="ghost-btn" type="button" data-app-act="reload" title="重新加载当前页面">刷新</button>
+              <button class="ghost-btn" type="button" data-app-act="popout" title="放到独立窗口里用">独立窗口</button>
+              <button class="ghost-btn" type="button" data-app-act="source" title="打开源文件夹">源文件夹</button>
+            </div>
+          </div>
+          <div class="app-stage" data-app-host></div>
+        </section>
+
+        <!-- 内置应用：语境流利学 FluentPath（apps/english） -->
+        <section class="view view--app" data-scene="app-english" data-app="english">
+          <div class="app-bar">
+            <div class="app-id">
+              <span class="app-mark app-mark--english">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m3.4 15.4 3.5-10.2 3.5 10.2M4.7 11.6h4.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.3 7.6a3.4 3.4 0 0 1 0 4.8M15.5 5.6a6.2 6.2 0 0 1 0 8.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              </span>
+              <div class="app-id-text">
+                <h1>语境流利学 · FluentPath</h1>
+                <p data-app-meta>—</p>
+              </div>
+            </div>
+            <div class="app-tools">
+              <button class="ghost-btn" type="button" data-app-act="reload" title="重新加载">刷新</button>
+              <button class="ghost-btn" type="button" data-app-act="popout" title="放到手机大小的独立窗口里用">独立窗口</button>
+              <button class="ghost-btn" type="button" data-app-act="source" title="打开源文件夹">源文件夹</button>
+            </div>
+          </div>
+          <div class="app-stage app-stage--device">
+            <div class="app-device" data-app-host></div>
+            <aside class="app-side">
+              <article class="card app-side-card">
+                <h2>题库</h2>
+                <ul class="app-facts" id="app-english-facts"></ul>
+              </article>
+              <article class="card app-side-card">
+                <h2>在电脑上用</h2>
+                <ul class="app-tips">
+                  <li>学习进度存在这台电脑的工作台里，和手机 APK 不互通；换设备用应用里「我的 → 导出进度备份 / 导入恢复备份」。</li>
+                  <li>雅思 100 句自带真人音频，离线就能播；单词和例句联网时用有道在线发音，断网时改用系统语音。</li>
+                  <li>跟读录音用电脑麦克风。录不到声音时，到 Windows 设置 → 隐私和安全性 → 麦克风，打开「允许桌面应用访问麦克风」。</li>
+                  <li>发音自动打分依赖在线语音识别，电脑上多半识别不到，会提示「未识别到清晰英文」，这时回放录音对比原声自评即可。</li>
+                </ul>
+              </article>
+            </aside>
           </div>
         </section>
 

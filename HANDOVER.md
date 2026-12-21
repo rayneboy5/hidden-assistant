@@ -2,6 +2,7 @@
 
 > 给接手的 agent 看。目标是让你在 10 分钟内能改代码、能验证、不踩已经踩过的坑。
 > 最后更新：2026-11-22 · 版本 **1.5.0**
+> 2026-12-21（2.4.0）补了内置应用：第 2 节探针表、第 3 节代码地图、第 5 节第 5 条红线、第 9 节。
 
 ---
 
@@ -26,9 +27,10 @@ npm test               # 纯函数单测，秒级，改完必跑
 npm run selftest       # 端到端，会真的开窗口，约 2 分钟
 ```
 
-打包（注意前置环境变量，见第 4 节）：
+打包（注意前置环境变量，见第 4 节；`apps/` 不进仓库，打包前先同步，见第 9 节）：
 
 ```bash
+npm run sync:apps
 CODEBUDDY_SAFE_DELETE_ENABLED=0 npm run build:win
 ```
 
@@ -40,6 +42,7 @@ CODEBUDDY_SAFE_DELETE_ENABLED=0 npm run build:win
 | `scripts/probe-auth.js` | 登录态备份/回填端到端（写入假 token，不碰真账号） |
 | `scripts/probe-reveal.js` | 角落圆点展开的六档进度 |
 | `scripts/probe-selectball.js` | 选区球五档外观 |
+| `scripts/probe-embedded-apps.js` | 内置应用：iframe 加载与存储隔离、外链拦截、Range、导出备份、独立窗口与收回、旧主进程提示重开（截图 `_shots/embedded-*.png`，逐项结果 `_shots/embedded-probe.json`） |
 
 跑法统一为 `node scripts/run.js scripts/<probe>.js`。
 
@@ -52,6 +55,8 @@ src/main/
   index.js              主进程装配：IPC、快捷键、托盘回调、状态持久化。函数最多，改动最频繁
   windows.js            窗口与 WebContentsView 的生命周期（球 / 面板 / 主窗 / 展开动画）★最复杂
   workbench.js          工作台：面板左侧的悬浮入口 + 无边框工作台窗口（坐标跟随面板）
+  embedded-apps.js      内置应用：saint-app:// 协议、iframe 跳转守卫、独立窗口、IPC（第 9 节）
+  embedded-apps-catalog.js  内置应用的纯函数：地址解析与越界防护、Range、模块清单、apps/manifest.json
   data.js               工作台的数据层：MES 缺陷表解析与统计 / 项目体检 / 本地知识库检索
   reminder.js           工作台的提醒数据层：HTTP/收件箱接收、字段归一化、问题清单规则、每日汇总
   sites.js              三家站点配置（域名白名单、分区名、品牌色）。加一家只改这里
@@ -73,7 +78,9 @@ src/renderer/
   workbench/            Saint 的工作台（首页 / 提醒 / 质量数据 / 项目详情 / 知识库 / 快捷方式 / 设置）
   sidebar/              面板左侧的竖向胶囊入口（54×108 透明窗）
   selectball/           选区小球（五档外观 + 球→环形变）
+  app-host/             内置应用的独立窗口外壳（只放一个 iframe）
 test/                   纯函数单测，94 条，无 Electron 依赖
+apps/                   内置应用的网页，scripts/sync-apps.js 生成，不进仓库
 specs/001-deepseek-floatball/   spec / design / tasks 三件套（改需求先改这里）
 ```
 
@@ -94,12 +101,13 @@ specs/001-deepseek-floatball/   spec / design / tasks 三件套（改需求先�
 
 ---
 
-## 5. 四条红线（动了会出事的）
+## 5. 五条红线（动了会出事的）
 
 1. **分区名不能改。** `persist:deepseek` 是 v1.0 就写进安装包的，Chromium 的 Cookie/localStorage 全挂在目录名下。改名 = 所有老用户升级后集体掉登录。豆包、千问同理。
 2. **`auth-vault.json` 的文件名和键名不能改。** 它是登录态的兜底备份。
 3. **翻译/查询只填字，绝不自动发送。** 用户明确要求过：脚本替他点「发送」会被 DeepSeek 判定为自动化行为，有封号风险。`selectionToTranslate` 返回 `autoSend: false`，自测 AC-70 会断言这一点。
 4. **API Key / 账号密码不进仓库。** 这个项目本来就不该有；提 PR 前扫一遍。
+5. **内置应用的 id 不能改。** `quality` / `english` 是 `saint-app://<id>/` 的主机名，也就是浏览器存储的 origin。改名 = 这个应用里的 8D 草稿、学习进度全部「消失」（还在旧 origin 下，读不到）。
 
 ---
 
@@ -142,3 +150,19 @@ specs/001-deepseek-floatball/   spec / design / tasks 三件套（改需求先�
 - 「主力 AI = 启动默认」这个开关（一行的事，取决于产品判断）。
 - 切站点时保留草稿（现在销毁重建会丢）。
 - 三家同时预热的懒加载方案，把内存控制在 900MB 内。
+
+---
+
+## 9. 内置应用（2.4.0）
+
+两个本机网页应用嵌进工作台侧栏：质量工程工作站（`D:\AI项目\为了周额度不浪费做的一些事情`，纯静态多页，数据在 localStorage）和语境流利学（`D:\AI项目\外语学习机\app\dist`，React + Vite，数据在 IndexedDB）。
+
+- **同步**：`npm run sync:apps` 把网页复制进 `apps/`，写 `apps/manifest.json`（版本、模块清单、题库规模）；`--check` 只看差异。来源目录挪了位置用 `SAINT_APP_SRC_QUALITY` / `SAINT_APP_SRC_ENGLISH` 覆盖。逐文件比对复制，不做递归删除（第 4 节）；只带网页本体，单文件 ≤5MB、不带办公 / 压缩 / 脚本文件；英语的 `sw.js` 不带（会把旧版本钉在缓存里）。
+- **`apps/` 不进仓库**：GitHub 仓库是公开的，质量工作站里有公司与个人信息、内网 IP，英语题库带教材原句和真人音频。本机打包前没同步会直接报错；GitHub Actions（`CI=true`）照常出包，只是不带内置应用。
+- **协议**：每个应用一个 origin：`saint-app://quality/`、`saint-app://english/`。ready 之前声明权限（standard / secure / supportFetchAPI / corsEnabled / stream），只注册在默认会话上，AI 网站的 `persist:` 分区里没有这个协议。处理函数自己答 Range（206 / 416），音频才能拖进度条。
+- **隔离边界是存储**：应用页拿不到 `saintWorkbench` 桥、碰不到工作台 DOM，读不到工作台和彼此的 localStorage / IndexedDB。Electron 自定义协议不走 CORS，处理函数也看不到请求方，所以两个应用能 fetch 到对方的静态文件 —— 都是随应用带来的网页资源，不含用户数据，已接受。
+- **跳转**：iframe 的 sandbox 不给 top-navigation；外链在 `will-frame-navigate` 里取消、交给系统浏览器（只有应用页本身跳外链才开浏览器，应用里再嵌的外部 iframe 直接拦掉）。工作台和独立窗口外壳的 CSP `frame-src` 必须放行 `https: http:`：不放行的话 CSP 先拦，应用页被换成错误页，守卫根本收不到这次跳转。
+- **同一时刻只活一份**：「独立窗口」先撤掉工作台里的 iframe 再开窗；「收回」等窗口的 closed 通知再嵌回。独立窗口加载的是 `file://` 外壳页（`src/renderer/app-host/`），iframe 的存储分区和嵌在工作台里时一样，两边读写同一份数据。
+- **记位置**：上次停的页面记在工作台 localStorage 的 `saint.workbench.apps.v1`，只记去掉查询串的地址（`02_8d_workbench.html?from=mes` 这种一次性导入参数不能重放）。
+- **升级提示**：装了新文件、主进程还是旧版时清单拿不到，页面提示「需要重开一次」（托盘 → 退出再开），不会误报「还没同步」。
+- **已知限制**：数据和原来单独打开的网页、手机 APK 不互通，换地方用应用里的「导出 / 导入恢复备份」；英语的发音打分靠在线语音识别，电脑上多半识别不到（页面会提示）。

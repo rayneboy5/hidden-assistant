@@ -1,7 +1,7 @@
 {
   "name": "deepseek-floatball",
-  "version": "2.3.1",
-  "description": "隐藏式个人助手（集成 DeepSeek / 豆包 / 千问 与云同步个人工作台）",
+  "version": "2.4.0",
+  "description": "隐藏式个人助手（集成 DeepSeek / 豆包 / 千问 与云同步个人工作台，内置质量工程工作站与英语学习）",
   "main": "src/main/index.js",
   "author": {
     "name": "saint"
@@ -10,8 +10,9 @@
   "private": true,
   "scripts": {
     "start": "node scripts/launch.js",
-    "test": "node test/state.test.js && node test/geometry.test.js && node test/selection.test.js && node test/shape.test.js && node test/edge.test.js && node test/clipboard.test.js && node test/sites.test.js && node test/reminder.test.js && node test/project-git-sync.test.js",
+    "test": "node test/state.test.js && node test/geometry.test.js && node test/selection.test.js && node test/shape.test.js && node test/edge.test.js && node test/clipboard.test.js && node test/sites.test.js && node test/reminder.test.js && node test/project-git-sync.test.js && node test/embedded-apps.test.js",
     "test:inject": "node scripts/run.js scripts/test-injector.js",
+    "sync:apps": "node scripts/sync-apps.js",
     "selftest": "node scripts/launch.js --selftest",
     "icon": "node scripts/make-icon.js",
     "icon:avatar": "node scripts/run.js scripts/make-avatar.js",
@@ -35,6 +36,7 @@
     },
     "files": [
       "src/**/*",
+      "apps/**/*",
       "supabase-schema.sql",
       "assets/icon.png",
       "assets/icon@2x.png",
