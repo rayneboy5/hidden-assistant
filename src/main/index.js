@@ -49,6 +49,7 @@ const { radialSubmenu } = require('./radial-menu');
 const autolaunch = require('./autolaunch');
 const { runSelfTest } = require('./selftest');
 const { createEmbeddedApps, registerScheme: registerEmbeddedAppScheme } = require('./embedded-apps');
+const { createFaceModels } = require('./face-models');
 
 /**
  * 开关既支持命令行参数，也支持环境变量。
@@ -85,6 +86,7 @@ const bootAt = Date.now();
 let wm = null;
 let wb = null;
 let embeddedApps = null;
+let faceModels = null;
 let trayRef = null;
 let clipWatcher = null;
 let selectionRef = null;
@@ -871,6 +873,10 @@ async function boot() {
   embeddedApps.registerProtocol();
   embeddedApps.registerIpc();
 
+  // 人脸识别离线模型协议（saint-face://models/...），按需下载并缓存至 userData
+  faceModels = createFaceModels({ userDataDir: app.getPath('userData') });
+  faceModels.registerProtocol();
+
   // 工作台：面板左侧的悬浮入口 + 无边框工作台窗口（坐标由主进程算，入口跟着面板走）
   wb = createWorkbench({
     // 允许用环境变量换端口：跑第二个实例做联调时，别跟日常那个抢 17321
@@ -897,6 +903,7 @@ async function boot() {
     getPrefs,
     setPref,
     embeddedApps,
+    faceModels,
   });
   wb.registerIpc();
   wm.onPanelRectChange((snapshot) => {

@@ -304,6 +304,26 @@ function createWorkbench(options) {
       },
     });
 
+    // 允许工作台窗口（摄像头人脸识别）和内置应用（英语跟读麦克风）申请媒体/剪贴板权限
+    const ses = win.webContents.session;
+    if (ses && typeof ses.setPermissionRequestHandler === 'function') {
+      ses.setPermissionRequestHandler((webContents, permission, callback) => {
+        const url = String((webContents && webContents.getURL && webContents.getURL()) || '');
+        const trusted = url.startsWith('file://') || url.startsWith('saint-app://');
+        if (
+          trusted &&
+          (permission === 'media' ||
+            permission === 'mediaKeySystem' ||
+            permission === 'clipboard-read' ||
+            permission === 'clipboard-sanitized-write' ||
+            permission === 'notifications')
+        ) {
+          return callback(true);
+        }
+        return callback(false);
+      });
+    }
+
     // 内置应用跑在这个窗口的 iframe 里：限制它们的跳转与弹窗，并把换页报给渲染层
     if (opts.embeddedApps) opts.embeddedApps.attachWorkbench(win.webContents);
 
@@ -1240,7 +1260,41 @@ function createWorkbench(options) {
     });
 
     ipcMain.handle('workbench:vault-unlock', (_event, masterPassword) => {
-      return passwordVault.unlock(masterPassword);
+      const res = passwordVault.unlock(masterPassword);
+      if (res && res.ok) {
+        const fs0 = passwordVault.getFaceStatus();
+        if (fs0 && fs0.needsRebind) passwordVault.rebindFaceAfterUnlock();
+      }
+      return res;
+    });
+
+    ipcMain.handle('workbench:vault-face-status', () => ({
+      ok: true,
+      faceStatus: passwordVault.getFaceStatus(),
+      modelsStatus: opts.faceModels ? opts.faceModels.getStatus() : { ready: false, missingFiles: [] },
+    }));
+
+    ipcMain.handle('workbench:vault-face-models-download', async (event) => {
+      if (!opts.faceModels) return { ok: false, error: '人脸模型管理器未初始化' };
+      return opts.faceModels.ensureDownloaded((progress) => {
+        try {
+          if (event.sender && !event.sender.isDestroyed()) {
+            event.sender.send('workbench:vault-face-models-progress', progress);
+          }
+        } catch (_) {}
+      });
+    });
+
+    ipcMain.handle('workbench:vault-face-enroll', (_event, payload) => {
+      return passwordVault.enrollFace(payload || {});
+    });
+
+    ipcMain.handle('workbench:vault-face-delete', (_event, slotId) => {
+      return passwordVault.deleteFace(slotId);
+    });
+
+    ipcMain.handle('workbench:vault-face-unlock', (_event, descriptor) => {
+      return passwordVault.unlockWithFace(descriptor);
     });
 
     ipcMain.handle('workbench:vault-lock', () => ({

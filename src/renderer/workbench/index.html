@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <!-- frame-src 放行 http(s)：内置应用的外链跳转要先走到主进程守卫（取消并交给系统浏览器），CSP 直接拦会把应用页换成错误页 -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'; frame-src saint-app: https: http:;" />
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' mediastream: blob:; script-src 'self' saint-face:; connect-src 'self' saint-face:; frame-src saint-app: https: http:;" />
   <title>Saint 的工作台</title>
   <link rel="stylesheet" href="workbench.css" />
 </head>
@@ -948,13 +948,41 @@
                   <p class="vault-gate-desc" id="vault-lock-meta">密文已安全存在本机，输入主密码解锁查看。</p>
                 </div>
               </div>
-              <form class="vault-gate-form" id="vault-unlock-form">
-                <div class="vault-input-wrap">
-                  <input id="vault-unlock-pwd" type="password" placeholder="输入主密码" autocomplete="current-password" required />
-                  <button class="vault-peek" type="button" data-vault-peek="vault-unlock-pwd" title="显示密码"></button>
+              <div class="vault-mode-tabs" id="vault-unlock-mode-tabs" role="tablist" aria-label="选择解锁方式">
+                <button class="vault-mode-tab is-on" type="button" data-vault-unlock-mode="password" role="tab" aria-selected="true">主密码</button>
+                <button class="vault-mode-tab" type="button" data-vault-unlock-mode="face" role="tab" aria-selected="false">
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 6.5V5a1.5 1.5 0 0 1 1.5-1.5h1.5M16.5 6.5V5A1.5 1.5 0 0 0 15 3.5h-1.5M3.5 13.5V15A1.5 1.5 0 0 0 5 16.5h1.5M16.5 13.5V15a1.5 1.5 0 0 1-1.5 1.5h-1.5M7.4 8.5v.8M12.6 8.5v.8M7.5 12.6c.7.9 1.6 1.3 2.5 1.3s1.8-.4 2.5-1.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>人脸识别</span>
+                </button>
+              </div>
+              <div id="vault-unlock-pwd-panel">
+                <form class="vault-gate-form" id="vault-unlock-form">
+                  <div class="vault-input-wrap">
+                    <input id="vault-unlock-pwd" type="password" placeholder="输入主密码" autocomplete="current-password" required />
+                    <button class="vault-peek" type="button" data-vault-peek="vault-unlock-pwd" title="显示密码"></button>
+                  </div>
+                  <button class="primary-btn vault-submit" id="vault-unlock-btn" type="submit">解锁</button>
+                </form>
+              </div>
+              <div class="vault-face-panel" id="vault-unlock-face-panel" hidden>
+                <div class="vault-face-stage" id="vault-face-stage">
+                  <div class="vault-face-ring" id="vault-face-ring">
+                    <video class="vault-face-video" id="vault-face-video" autoplay playsinline muted></video>
+                    <div class="vault-face-placeholder" id="vault-face-placeholder">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M20 8V6a2 2 0 0 0-2-2h-2M4 16v2a2 2 0 0 0 2 2h2M20 16v2a2 2 0 0 1-2 2h-2M9 10v1M15 10v1M9 15c.9 1 1.9 1.5 3 1.5s2.1-.5 3-1.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </div>
+                  </div>
+                  <p class="vault-face-status" id="vault-face-status">准备打开摄像头…</p>
+                  <div class="vault-face-dl" id="vault-face-dl" hidden>
+                    <div class="vault-face-dl-track"><div class="vault-face-dl-fill" id="vault-face-dl-bar" style="width:0%"></div></div>
+                    <span id="vault-face-dl-txt">首次使用正在下载离线模型（约 4.2 MB）…</span>
+                  </div>
+                  <div class="vault-face-acts">
+                    <button class="primary-btn" id="btn-vault-face-retry" type="button" hidden>重新识别</button>
+                    <button class="ghost-btn" id="btn-vault-face-to-pwd" type="button">改用主密码</button>
+                  </div>
                 </div>
-                <button class="primary-btn vault-submit" id="vault-unlock-btn" type="submit">解锁</button>
-              </form>
+              </div>
               <div class="vault-or"><span>其他方式</span></div>
               <div class="vault-gate-alt">
                 <button class="ghost-btn" id="btn-vault-pull-cloud" type="button">
@@ -983,6 +1011,7 @@
                   <option value="15">15 分钟自动锁</option>
                   <option value="30">30 分钟自动锁</option>
                 </select>
+                <button class="ghost-btn" id="btn-vault-face-manage" type="button">人脸识别</button>
                 <button class="ghost-btn" id="btn-vault-export" type="button">导出密文</button>
                 <button class="ghost-btn" id="btn-vault-passwd" type="button">改主密码</button>
               </div>
@@ -1536,6 +1565,69 @@
     </div>
   </div>
 
+  <!-- 密码本：人脸识别管理弹层（支持录入 2 张人脸，本地离线识别） -->
+  <div class="wb-modal" id="vault-face-modal" hidden>
+    <div class="wb-modal-box vault-modal-box">
+      <header class="wb-modal-head">
+        <div>
+          <h3>人脸识别解锁（支持 2 张人脸）</h3>
+          <p class="wb-modal-sub">特征仅加密存在本机，不上传云端；两张人脸均可快速解锁同一本密码本</p>
+        </div>
+        <button class="win-btn" id="btn-vf-close" type="button" title="关闭">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 3.2l5.6 5.6M8.8 3.2 3.2 8.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </button>
+      </header>
+      <div class="wb-modal-body">
+        <div class="vault-face-model-bar">
+          <span id="vf-model-tip">离线识别模型状态检测中…</span>
+          <button class="ghost-btn" id="btn-vf-download-model" type="button" hidden>下载模型（约 4.2MB）</button>
+        </div>
+        <div class="vault-face-dl" id="vf-enroll-dl" hidden>
+          <div class="vault-face-dl-track"><div class="vault-face-dl-fill" id="vf-enroll-dl-bar" style="width:0%"></div></div>
+          <span id="vf-enroll-dl-txt">正在下载离线人脸模型…</span>
+        </div>
+
+        <div class="vault-face-slots" id="vf-slots-list">
+          <div class="vault-face-slot" data-slot="slot1">
+            <div class="vault-face-slot-head">
+              <span class="vault-face-slot-tag">人脸 1</span>
+              <input class="vault-face-slot-name" id="vf-name-slot1" type="text" maxlength="20" value="本人" placeholder="备注名称（如 本人）" />
+              <span class="vault-face-slot-state" id="vf-state-slot1">未录入</span>
+            </div>
+            <div class="vault-face-slot-acts">
+              <button class="primary-btn" type="button" data-vf-enroll="slot1" id="btn-vf-enroll-slot1">录入人脸 1</button>
+              <button class="ghost-btn vault-text-btn--danger" type="button" data-vf-del="slot1" id="btn-vf-del-slot1" hidden>删除</button>
+            </div>
+          </div>
+          <div class="vault-face-slot" data-slot="slot2">
+            <div class="vault-face-slot-head">
+              <span class="vault-face-slot-tag">人脸 2</span>
+              <input class="vault-face-slot-name" id="vf-name-slot2" type="text" maxlength="20" value="备用人脸" placeholder="备注名称（如 家人 / 戴眼镜）" />
+              <span class="vault-face-slot-state" id="vf-state-slot2">未录入</span>
+            </div>
+            <div class="vault-face-slot-acts">
+              <button class="primary-btn" type="button" data-vf-enroll="slot2" id="btn-vf-enroll-slot2">录入人脸 2</button>
+              <button class="ghost-btn vault-text-btn--danger" type="button" data-vf-del="slot2" id="btn-vf-del-slot2" hidden>删除</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="vault-face-enroll-stage" id="vf-enroll-stage" hidden>
+          <div class="vault-face-ring is-scanning" id="vf-enroll-ring">
+            <video class="vault-face-video" id="vf-enroll-video" autoplay playsinline muted></video>
+          </div>
+          <div class="vault-face-dots" id="vf-enroll-dots">
+            <i data-dot="0"></i><i data-dot="1"></i><i data-dot="2"></i>
+          </div>
+          <p class="vault-face-status" id="vf-enroll-status">请正对摄像头，保持光线充足…</p>
+          <button class="ghost-btn" id="btn-vf-cancel-enroll" type="button">取消录入</button>
+        </div>
+
+        <p class="vault-modal-tip">安全说明：人脸解锁启用后，派生密钥将由 Windows 系统 DPAPI 加密保护并仅存于本机，不会同步到云端。随时可切回主密码或删除已录入的人脸。</p>
+      </div>
+    </div>
+  </div>
+
   <!-- 大图预览灯箱 -->
   <div class="img-lightbox" id="img-lightbox" hidden>
     <div class="img-lightbox-bar">
@@ -1546,6 +1638,7 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="face-auth.js"></script>
   <script src="workbench.js"></script>
 </body>
 </html>

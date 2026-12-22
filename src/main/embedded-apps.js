@@ -46,6 +46,10 @@ function registerScheme() {
       scheme: catalog.SCHEME,
       privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
     },
+    {
+      scheme: 'saint-face',
+      privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+    },
   ]);
 }
 

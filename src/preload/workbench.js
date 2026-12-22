@@ -152,6 +152,14 @@ contextBridge.exposeInMainWorld('saintWorkbench', {
   vaultCopySecret: (text) => ipcRenderer.invoke('workbench:vault-copy-secret', text),
   vaultExport: () => ipcRenderer.invoke('workbench:vault-export'),
   vaultImport: () => ipcRenderer.invoke('workbench:vault-import'),
+  vaultFaceStatus: () => ipcRenderer.invoke('workbench:vault-face-status'),
+  vaultFaceModelsDownload: () => ipcRenderer.invoke('workbench:vault-face-models-download'),
+  vaultFaceEnroll: (payload) => ipcRenderer.invoke('workbench:vault-face-enroll', payload || {}),
+  vaultFaceDelete: (slotId) => ipcRenderer.invoke('workbench:vault-face-delete', slotId),
+  vaultFaceUnlock: (descriptor) => ipcRenderer.invoke('workbench:vault-face-unlock', descriptor),
+  onVaultFaceModelProgress: (callback) => {
+    ipcRenderer.on('workbench:vault-face-models-progress', (_event, payload) => callback(payload || {}));
+  },
   onVaultLocked: (callback) => {
     ipcRenderer.on('workbench:vault-locked', (_event, payload) => callback(payload || {}));
   },

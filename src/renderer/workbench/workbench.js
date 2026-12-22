@@ -336,12 +336,39 @@ const el = {
   btnVaultImportInit: $('#btn-vault-import-init'),
   vaultLockView: $('#vault-lock-view'),
   vaultLockMeta: $('#vault-lock-meta'),
+  vaultUnlockModeTabs: $('#vault-unlock-mode-tabs'),
+  vaultUnlockPwdPanel: $('#vault-unlock-pwd-panel'),
+  vaultUnlockFacePanel: $('#vault-unlock-face-panel'),
+  vaultFaceRing: $('#vault-face-ring'),
+  vaultFaceVideo: $('#vault-face-video'),
+  vaultFacePlaceholder: $('#vault-face-placeholder'),
+  vaultFaceStatus: $('#vault-face-status'),
+  vaultFaceDl: $('#vault-face-dl'),
+  vaultFaceDlBar: $('#vault-face-dl-bar'),
+  vaultFaceDlTxt: $('#vault-face-dl-txt'),
+  btnVaultFaceRetry: $('#btn-vault-face-retry'),
+  btnVaultFaceToPwd: $('#btn-vault-face-to-pwd'),
   vaultUnlockForm: $('#vault-unlock-form'),
   vaultUnlockPwd: $('#vault-unlock-pwd'),
   vaultUnlockBtn: $('#vault-unlock-btn'),
   btnVaultPullCloud: $('#btn-vault-pull-cloud'),
   btnVaultImportLock: $('#btn-vault-import-lock'),
   vaultUnlockedView: $('#vault-unlocked-view'),
+  btnVaultFaceManage: $('#btn-vault-face-manage'),
+  vaultFaceModal: $('#vault-face-modal'),
+  btnVfClose: $('#btn-vf-close'),
+  vfModelTip: $('#vf-model-tip'),
+  btnVfDownloadModel: $('#btn-vf-download-model'),
+  vfEnrollDl: $('#vf-enroll-dl'),
+  vfEnrollDlBar: $('#vf-enroll-dl-bar'),
+  vfEnrollDlTxt: $('#vf-enroll-dl-txt'),
+  vfSlotsList: $('#vf-slots-list'),
+  vfEnrollStage: $('#vf-enroll-stage'),
+  vfEnrollRing: $('#vf-enroll-ring'),
+  vfEnrollVideo: $('#vf-enroll-video'),
+  vfEnrollDots: $('#vf-enroll-dots'),
+  vfEnrollStatus: $('#vf-enroll-status'),
+  btnVfCancelEnroll: $('#btn-vf-cancel-enroll'),
   vaultSearch: $('#vault-search'),
   vaultCats: $('#vault-cats'),
   vaultCountText: $('#vault-count-text'),
@@ -2090,6 +2117,7 @@ function switchView(view) {
   el.scroll.scrollTop = 0;
   el.scroll.classList.toggle('scroll--app', Boolean(APP_SCENES[view]));
 
+  if (view !== 'vault') stopDesktopFaceFlows();
   if (APP_SCENES[view]) showEmbeddedApp(APP_SCENES[view]);
   if (view === 'kanban') loadKanban(true);
   if (view === 'projects') {
@@ -3256,6 +3284,7 @@ document.addEventListener('drop', async (event) => {
   if (el.projSyncModal && !el.projSyncModal.hidden) return;
   if (el.vaultEntryModal && !el.vaultEntryModal.hidden) return;
   if (el.vaultPasswdModal && !el.vaultPasswdModal.hidden) return;
+  if (el.vaultFaceModal && !el.vaultFaceModal.hidden) return;
   // 内置应用页上松手多半是没对准应用里的拖放区，不该被当成 MES 导入
   if (APP_SCENES[currentScene()]) return;
   const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
@@ -4234,6 +4263,10 @@ document.addEventListener('keydown', (event) => {
       closeVaultPasswdModal();
       return;
     }
+    if (el.vaultFaceModal && !el.vaultFaceModal.hidden) {
+      closeVaultFaceModal();
+      return;
+    }
     if (el.ktEditModal && !el.ktEditModal.hidden) {
       closeTaskEditModal();
       return;
@@ -4978,11 +5011,13 @@ function vaultHostOf(url) {
 }
 
 function clearVaultMemory() {
+  stopDesktopFaceFlows();
   vaultEntries = [];
   vaultRevealedIds.clear();
   vaultFilterCat = 'ALL';
   closeVaultEntryModal();
   closeVaultPasswdModal();
+  closeVaultFaceModal();
   [el.vaultUnlockPwd, el.vaultSetupPwd, el.vaultSetupPwd2].forEach((input) => {
     if (!input) return;
     input.value = '';
@@ -5017,10 +5052,346 @@ function renderVaultView() {
   if (initialized && !unlocked && el.vaultLockMeta) {
     const cnt = Number(vaultStatus.entryCount) || 0;
     const upd = vaultFmtTime(vaultStatus.updatedAt);
-    el.vaultLockMeta.textContent = `本机已加密保存 ${cnt} 个账号${upd ? `，更新于 ${upd}` : ''}。输入主密码解锁查看。`;
+    el.vaultLockMeta.textContent = `本机已加密保存 ${cnt} 个账号${upd ? `，更新于 ${upd}` : ''}。可选择主密码或人脸识别解锁。`;
   }
 
+  renderDesktopFaceUi();
   if (unlocked) renderVaultEntries();
+}
+
+/* ---------------- 桌面端密码本人脸识别解锁（支持 2 张人脸） ---------------- */
+
+const DESKTOP_FACE_MODE_KEY = 'ha.desktop.vault.unlockMode';
+let vaultFaceStatus = { maxSlots: 2, enrolledCount: 0, slots: [], boundSaltMatches: false, ready: false, needsRebind: false };
+let vaultFaceModels = { ready: false, readyFiles: 0, totalFiles: 7 };
+let vaultUnlockMode = localStorage.getItem(DESKTOP_FACE_MODE_KEY) === 'face' ? 'face' : 'password';
+let desktopFaceRunId = 0;
+let desktopFaceBusy = false;
+
+function stopDesktopFaceFlows() {
+  desktopFaceRunId += 1;
+  desktopFaceBusy = false;
+  if (window.SaintFaceAuth) {
+    window.SaintFaceAuth.stopCamera(el.vaultFaceVideo);
+    window.SaintFaceAuth.stopCamera(el.vfEnrollVideo);
+  }
+  if (el.vaultFacePlaceholder) el.vaultFacePlaceholder.hidden = false;
+  if (el.vaultFaceRing) el.vaultFaceRing.classList.remove('is-scanning', 'is-ok', 'is-err');
+  if (el.vfEnrollStage) el.vfEnrollStage.hidden = true;
+}
+
+function setDesktopFaceStatusText(node, text, tone = '') {
+  if (!node) return;
+  node.textContent = String(text || '');
+  node.classList.toggle('is-err', tone === 'err');
+  node.classList.toggle('is-ok', tone === 'ok');
+}
+
+function updateDesktopFaceProgress(progress) {
+  const pct = Math.max(0, Math.min(100, Number(progress && progress.percent) || 0));
+  const cur = progress && progress.currentFile ? `（${progress.currentFile}）` : '';
+  const txt = pct >= 100 ? '离线模型下载完成，正在加载…' : `正在下载离线人脸模型 ${pct}% ${cur}`;
+  if (el.vaultFaceDlBar) el.vaultFaceDlBar.style.width = `${pct}%`;
+  if (el.vaultFaceDlTxt) el.vaultFaceDlTxt.textContent = txt;
+  if (el.vfEnrollDlBar) el.vfEnrollDlBar.style.width = `${pct}%`;
+  if (el.vfEnrollDlTxt) el.vfEnrollDlTxt.textContent = txt;
+}
+
+function renderDesktopFaceUi() {
+  const count = Number(vaultFaceStatus && vaultFaceStatus.enrolledCount) || 0;
+  if (el.btnVaultFaceManage) {
+    el.btnVaultFaceManage.textContent = count > 0 ? `人脸识别 (${count}/2)` : '人脸识别';
+  }
+  if (el.vaultUnlockModeTabs) {
+    el.vaultUnlockModeTabs.querySelectorAll('[data-vault-unlock-mode]').forEach((btn) => {
+      const active = btn.dataset.vaultUnlockMode === vaultUnlockMode;
+      btn.classList.toggle('is-on', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+  }
+  if (el.vaultUnlockPwdPanel) el.vaultUnlockPwdPanel.hidden = vaultUnlockMode !== 'password';
+  if (el.vaultUnlockFacePanel) el.vaultUnlockFacePanel.hidden = vaultUnlockMode !== 'face';
+
+  // 更新管理弹窗内容
+  if (el.vfModelTip) {
+    el.vfModelTip.textContent = vaultFaceModels && vaultFaceModels.ready
+      ? '离线人脸模型已缓存到本机（可断网秒开）'
+      : '尚未下载离线人脸模型（首次录入将自动联网下载约 4.2 MB 并永久缓存）';
+  }
+  if (el.btnVfDownloadModel) {
+    el.btnVfDownloadModel.hidden = Boolean(vaultFaceModels && vaultFaceModels.ready);
+  }
+  const slotMap = new Map(((vaultFaceStatus && vaultFaceStatus.slots) || []).map((s) => [s.id, s]));
+  ['slot1', 'slot2'].forEach((id) => {
+    const slot = slotMap.get(id);
+    const nameInput = document.getElementById(`vf-name-${id}`);
+    const stateEl = document.getElementById(`vf-state-${id}`);
+    const enrollBtn = document.getElementById(`btn-vf-enroll-${id}`);
+    const delBtn = document.getElementById(`btn-vf-del-${id}`);
+    if (nameInput && document.activeElement !== nameInput && slot && slot.name) {
+      nameInput.value = slot.name;
+    }
+    if (stateEl) {
+      if (slot) {
+        const t = vaultFmtTime(slot.enrolledAt);
+        stateEl.textContent = t ? `已录入 · ${t}` : '已录入';
+        stateEl.classList.add('is-ok');
+      } else {
+        stateEl.textContent = '未录入';
+        stateEl.classList.remove('is-ok');
+      }
+    }
+    if (enrollBtn) {
+      enrollBtn.textContent = slot ? '重新录入' : `录入${id === 'slot1' ? '人脸 1' : '人脸 2'}`;
+    }
+    if (delBtn) delBtn.hidden = !slot;
+  });
+}
+
+async function loadVaultFaceStatus() {
+  if (!bridge || !bridge.vaultFaceStatus) return;
+  try {
+    const res = await bridge.vaultFaceStatus();
+    if (res && res.ok) {
+      if (res.faceStatus) vaultFaceStatus = res.faceStatus;
+      if (res.modelsStatus) vaultFaceModels = res.modelsStatus;
+    }
+  } catch (_) {}
+  renderDesktopFaceUi();
+}
+
+async function ensureDesktopFaceModelsReady(dlBoxEl) {
+  if (vaultFaceModels && vaultFaceModels.ready) return true;
+  if (!bridge || !bridge.vaultFaceModelsDownload) throw new Error('当前环境不支持下载离线模型');
+  if (dlBoxEl) dlBoxEl.hidden = false;
+  updateDesktopFaceProgress({ percent: 3 });
+  try {
+    const res = await bridge.vaultFaceModelsDownload();
+    if (!res || !res.ok) throw new Error((res && res.error) || '离线人脸模型下载失败');
+    if (res.status) vaultFaceModels = res.status;
+    renderDesktopFaceUi();
+    return true;
+  } finally {
+    if (dlBoxEl) dlBoxEl.hidden = true;
+  }
+}
+
+async function startDesktopFaceUnlock() {
+  stopDesktopFaceFlows();
+  if (!vaultStatus || !vaultStatus.initialized || vaultStatus.unlocked) return;
+  if (vaultUnlockMode !== 'face' || currentScene() !== 'vault') return;
+
+  if (el.btnVaultFaceRetry) el.btnVaultFaceRetry.hidden = true;
+  if (!vaultFaceStatus || !vaultFaceStatus.enrolledCount) {
+    setDesktopFaceStatusText(el.vaultFaceStatus, '本机尚未录入人脸：请先用「主密码」解锁，在顶部点「人脸识别」录入（支持 2 张人脸）');
+    return;
+  }
+  if (vaultFaceStatus.needsRebind || !vaultFaceStatus.ready) {
+    setDesktopFaceStatusText(el.vaultFaceStatus, '密码本主密码已变更，请先用新主密码解锁一次以自动同步人脸授权', 'err');
+    return;
+  }
+
+  const runId = ++desktopFaceRunId;
+  desktopFaceBusy = true;
+  try {
+    if (!vaultFaceModels.ready) {
+      setDesktopFaceStatusText(el.vaultFaceStatus, '首次使用正在下载离线人脸模型…');
+      await ensureDesktopFaceModelsReady(el.vaultFaceDl);
+      if (runId !== desktopFaceRunId) return;
+    }
+    setDesktopFaceStatusText(el.vaultFaceStatus, '正在打开摄像头并加载本地模型…');
+    if (el.vaultFaceRing) el.vaultFaceRing.classList.add('is-scanning');
+    await Promise.all([
+      window.SaintFaceAuth.startCamera(el.vaultFaceVideo),
+      window.SaintFaceAuth.ensureLoaded(),
+    ]);
+    if (runId !== desktopFaceRunId) {
+      window.SaintFaceAuth.stopCamera(el.vaultFaceVideo);
+      return;
+    }
+    if (el.vaultFacePlaceholder) el.vaultFacePlaceholder.hidden = true;
+    setDesktopFaceStatusText(el.vaultFaceStatus, '请正对摄像头，正在快速识别…');
+
+    const started = Date.now();
+    const timeoutMs = 20000;
+    let prevVec = null;
+    while (runId === desktopFaceRunId && Date.now() - started < timeoutMs) {
+      const det = await window.SaintFaceAuth.detectDescriptor(el.vaultFaceVideo, { scoreThreshold: 0.52 });
+      if (runId !== desktopFaceRunId) return;
+      if (!det.ok) {
+        prevVec = null;
+        setDesktopFaceStatusText(el.vaultFaceStatus, '未检测到清晰人脸，请正对摄像头并保持光线充足');
+        await new Promise((r) => setTimeout(r, 220));
+        continue;
+      }
+      if (!prevVec) {
+        prevVec = det.descriptor;
+        setDesktopFaceStatusText(el.vaultFaceStatus, '检测到人脸，正在比对特征…');
+        await new Promise((r) => setTimeout(r, 150));
+        continue;
+      }
+      const selfDist = window.SaintFaceAuth.euclidean(prevVec, det.descriptor);
+      if (selfDist > 0.38) {
+        prevVec = det.descriptor;
+        await new Promise((r) => setTimeout(r, 150));
+        continue;
+      }
+      const avg = window.SaintFaceAuth.averageDescriptors([prevVec, det.descriptor]);
+      const res = await bridge.vaultFaceUnlock(avg);
+      if (runId !== desktopFaceRunId) return;
+      if (res && res.ok) {
+        if (el.vaultFaceRing) {
+          el.vaultFaceRing.classList.remove('is-scanning', 'is-err');
+          el.vaultFaceRing.classList.add('is-ok');
+        }
+        const who = (res.matchedSlot && res.matchedSlot.name) || '已录入人脸';
+        setDesktopFaceStatusText(el.vaultFaceStatus, `识别成功 · ${who}`, 'ok');
+        window.SaintFaceAuth.stopCamera(el.vaultFaceVideo);
+        await new Promise((r) => setTimeout(r, 260));
+        if (runId !== desktopFaceRunId) return;
+        desktopFaceBusy = false;
+        vaultStatus = res.status;
+        vaultEntries = res.entries || [];
+        vaultRevealedIds.clear();
+        vaultFilterCat = 'ALL';
+        renderVaultView();
+        toast(`刷脸解锁成功（${who}）`);
+        return;
+      }
+      if (res && res.needsRebind) {
+        throw new Error(res.error || '请先用主密码解锁一次以同步授权');
+      }
+      prevVec = null;
+      setDesktopFaceStatusText(el.vaultFaceStatus, '人脸不匹配，请调整角度重试…', 'err');
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    if (runId !== desktopFaceRunId) return;
+    window.SaintFaceAuth.stopCamera(el.vaultFaceVideo);
+    if (el.vaultFacePlaceholder) el.vaultFacePlaceholder.hidden = false;
+    if (el.vaultFaceRing) {
+      el.vaultFaceRing.classList.remove('is-scanning');
+      el.vaultFaceRing.classList.add('is-err');
+    }
+    setDesktopFaceStatusText(el.vaultFaceStatus, '识别超时，请点「重新识别」或改用主密码解锁', 'err');
+    if (el.btnVaultFaceRetry) el.btnVaultFaceRetry.hidden = false;
+  } catch (err) {
+    if (runId !== desktopFaceRunId) return;
+    window.SaintFaceAuth.stopCamera(el.vaultFaceVideo);
+    if (el.vaultFacePlaceholder) el.vaultFacePlaceholder.hidden = false;
+    if (el.vaultFaceRing) {
+      el.vaultFaceRing.classList.remove('is-scanning');
+      el.vaultFaceRing.classList.add('is-err');
+    }
+    setDesktopFaceStatusText(el.vaultFaceStatus, (err && err.message) || '人脸识别失败', 'err');
+    if (el.btnVaultFaceRetry) el.btnVaultFaceRetry.hidden = false;
+  } finally {
+    if (runId === desktopFaceRunId) desktopFaceBusy = false;
+  }
+}
+
+function setDesktopUnlockMode(mode, autoStart = true) {
+  const next = mode === 'face' ? 'face' : 'password';
+  vaultUnlockMode = next;
+  try { localStorage.setItem(DESKTOP_FACE_MODE_KEY, next); } catch (_) {}
+  if (next !== 'face') stopDesktopFaceFlows();
+  renderDesktopFaceUi();
+  if (next === 'face' && autoStart) {
+    startDesktopFaceUnlock();
+  } else if (next === 'password' && el.vaultUnlockPwd && vaultStatus.initialized && !vaultStatus.unlocked) {
+    el.vaultUnlockPwd.focus();
+  }
+}
+
+function openVaultFaceModal() {
+  if (!el.vaultFaceModal) return;
+  stopDesktopFaceFlows();
+  el.vaultFaceModal.hidden = false;
+  loadVaultFaceStatus();
+}
+
+function closeVaultFaceModal() {
+  stopDesktopFaceFlows();
+  if (el.vaultFaceModal) el.vaultFaceModal.hidden = true;
+}
+
+function renderEnrollDots(count) {
+  if (!el.vfEnrollDots) return;
+  el.vfEnrollDots.querySelectorAll('i').forEach((dot, idx) => {
+    dot.classList.toggle('is-done', idx < count);
+  });
+}
+
+async function startDesktopFaceEnroll(slotId) {
+  stopDesktopFaceFlows();
+  if (!vaultStatus || !vaultStatus.unlocked) {
+    toast('请先解锁密码本后再录入人脸');
+    return;
+  }
+  const runId = ++desktopFaceRunId;
+  desktopFaceBusy = true;
+  const nameInput = document.getElementById(`vf-name-${slotId}`);
+  const slotName = (nameInput && nameInput.value.trim()) || (slotId === 'slot1' ? '本人' : '备用人脸');
+  try {
+    if (!vaultFaceModels.ready) {
+      setDesktopFaceStatusText(el.vfEnrollStatus, '正在下载离线人脸模型…');
+      await ensureDesktopFaceModelsReady(el.vfEnrollDl);
+      if (runId !== desktopFaceRunId) return;
+    }
+    if (el.vfEnrollStage) el.vfEnrollStage.hidden = false;
+    renderEnrollDots(0);
+    setDesktopFaceStatusText(el.vfEnrollStatus, '正在打开摄像头并初始化模型…');
+    await Promise.all([
+      window.SaintFaceAuth.startCamera(el.vfEnrollVideo),
+      window.SaintFaceAuth.ensureLoaded(),
+    ]);
+    if (runId !== desktopFaceRunId) {
+      window.SaintFaceAuth.stopCamera(el.vfEnrollVideo);
+      return;
+    }
+    setDesktopFaceStatusText(el.vfEnrollStatus, `正在录入「${slotName}」：请正对摄像头保持不动…`);
+
+    const samples = [];
+    const deadline = Date.now() + 25000;
+    while (runId === desktopFaceRunId && samples.length < 3 && Date.now() < deadline) {
+      const det = await window.SaintFaceAuth.detectDescriptor(el.vfEnrollVideo, { scoreThreshold: 0.58 });
+      if (runId !== desktopFaceRunId) return;
+      if (!det.ok) {
+        setDesktopFaceStatusText(el.vfEnrollStatus, '未检测到清晰正脸，请面对摄像头并确保光线充足');
+        await new Promise((r) => setTimeout(r, 260));
+        continue;
+      }
+      if (samples.length > 0 && window.SaintFaceAuth.euclidean(samples[0], det.descriptor) > 0.42) {
+        setDesktopFaceStatusText(el.vfEnrollStatus, '请保持同一位正对镜头完成录入');
+        await new Promise((r) => setTimeout(r, 260));
+        continue;
+      }
+      samples.push(det.descriptor);
+      renderEnrollDots(samples.length);
+      setDesktopFaceStatusText(el.vfEnrollStatus, `已采集 ${samples.length} / 3 帧，请稍候…`);
+      await new Promise((r) => setTimeout(r, 340));
+    }
+
+    if (runId !== desktopFaceRunId) return;
+    window.SaintFaceAuth.stopCamera(el.vfEnrollVideo);
+    if (samples.length < 3) {
+      throw new Error('录入超时，未能采集到足够清晰的人脸画面，请重试');
+    }
+
+    const avg = window.SaintFaceAuth.averageDescriptors(samples);
+    const res = await bridge.vaultFaceEnroll({ slotId, name: slotName, descriptor: avg });
+    if (!res || !res.ok) throw new Error((res && res.error) || '保存人脸失败');
+    vaultFaceStatus = res.faceStatus || vaultFaceStatus;
+    if (el.vfEnrollStage) el.vfEnrollStage.hidden = true;
+    renderDesktopFaceUi();
+    toast(`已录入「${slotName}」，下次锁定可直接刷脸解锁`);
+  } catch (err) {
+    if (runId !== desktopFaceRunId) return;
+    window.SaintFaceAuth.stopCamera(el.vfEnrollVideo);
+    if (el.vfEnrollStage) el.vfEnrollStage.hidden = true;
+    toast((err && err.message) || '人脸录入失败');
+  } finally {
+    if (runId === desktopFaceRunId) desktopFaceBusy = false;
+  }
 }
 
 function vaultCardHtml(item) {
@@ -5146,9 +5517,14 @@ async function loadVaultStatus() {
     if (res && res.ok && res.status) {
       vaultStatus = res.status;
       if (!vaultStatus.unlocked) clearVaultMemory();
+      await loadVaultFaceStatus();
       renderVaultView();
-      if (vaultStatus.initialized && !vaultStatus.unlocked && currentScene() === 'vault' && el.vaultUnlockPwd) {
-        el.vaultUnlockPwd.focus();
+      if (vaultStatus.initialized && !vaultStatus.unlocked && currentScene() === 'vault') {
+        if (vaultUnlockMode === 'face' && vaultFaceStatus && vaultFaceStatus.ready) {
+          startDesktopFaceUnlock();
+        } else if (el.vaultUnlockPwd && vaultUnlockMode === 'password') {
+          el.vaultUnlockPwd.focus();
+        }
       }
     }
   } catch (_) {}
@@ -5315,12 +5691,86 @@ function initPasswordVaultUi() {
         vaultEntries = res.entries || [];
         vaultRevealedIds.clear();
         vaultFilterCat = 'ALL';
+        loadVaultFaceStatus();
         renderVaultView();
         toast('密码本已解锁');
       } else {
         renderVaultView();
         toast((res && res.error) || '主密码错误');
         if (el.vaultUnlockPwd) el.vaultUnlockPwd.focus();
+      }
+    });
+  }
+
+  if (bridge.onVaultFaceModelProgress) {
+    bridge.onVaultFaceModelProgress((progress) => updateDesktopFaceProgress(progress));
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopDesktopFaceFlows();
+  });
+
+  if (el.vaultUnlockModeTabs) {
+    el.vaultUnlockModeTabs.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-vault-unlock-mode]');
+      if (!btn) return;
+      setDesktopUnlockMode(btn.dataset.vaultUnlockMode, true);
+    });
+  }
+  if (el.btnVaultFaceRetry) {
+    el.btnVaultFaceRetry.addEventListener('click', () => startDesktopFaceUnlock());
+  }
+  if (el.btnVaultFaceToPwd) {
+    el.btnVaultFaceToPwd.addEventListener('click', () => setDesktopUnlockMode('password', false));
+  }
+  if (el.btnVaultFaceManage) {
+    el.btnVaultFaceManage.addEventListener('click', () => openVaultFaceModal());
+  }
+  if (el.btnVfClose) {
+    el.btnVfClose.addEventListener('click', () => closeVaultFaceModal());
+  }
+  if (el.vaultFaceModal) {
+    el.vaultFaceModal.addEventListener('click', (event) => {
+      if (event.target === el.vaultFaceModal) closeVaultFaceModal();
+    });
+  }
+  if (el.btnVfCancelEnroll) {
+    el.btnVfCancelEnroll.addEventListener('click', () => {
+      stopDesktopFaceFlows();
+      toast('已取消录入');
+    });
+  }
+  if (el.btnVfDownloadModel) {
+    el.btnVfDownloadModel.addEventListener('click', async () => {
+      try {
+        await ensureDesktopFaceModelsReady(el.vfEnrollDl);
+        toast('离线人脸模型已缓存到本机');
+      } catch (err) {
+        toast((err && err.message) || '模型下载失败');
+      }
+    });
+  }
+  if (el.vfSlotsList) {
+    el.vfSlotsList.addEventListener('click', async (event) => {
+      const enrollBtn = event.target.closest('[data-vf-enroll]');
+      if (enrollBtn) {
+        startDesktopFaceEnroll(enrollBtn.dataset.vfEnroll);
+        return;
+      }
+      const delBtn = event.target.closest('[data-vf-del]');
+      if (delBtn) {
+        const slotId = delBtn.dataset.vfDel;
+        const slot = (vaultFaceStatus.slots || []).find((s) => s.id === slotId);
+        const label = (slot && slot.name) || (slotId === 'slot1' ? '人脸 1' : '人脸 2');
+        if (!window.confirm(`确定删除已录入的「${label}」吗？`)) return;
+        const res = await bridge.vaultFaceDelete(slotId);
+        if (res && res.ok) {
+          vaultFaceStatus = res.faceStatus || vaultFaceStatus;
+          renderDesktopFaceUi();
+          toast(`已删除「${label}」`);
+        } else {
+          toast((res && res.error) || '删除失败');
+        }
       }
     });
   }
@@ -5410,6 +5860,7 @@ function initPasswordVaultUi() {
       if (res && res.ok) {
         vaultStatus = res.status;
         closeVaultPasswdModal();
+        loadVaultFaceStatus();
         toast('主密码已修改，全部账号已重新加密');
       } else {
         toast((res && res.error) || '修改失败');

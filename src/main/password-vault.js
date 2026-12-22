@@ -15,6 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const cloudVault = require('./cloud-vault');
 
 const VAULT_SCHEMA = 'saint-password-vault/v1';
 const KDF_NAME = 'pbkdf2-sha256';
@@ -25,6 +26,38 @@ const SALT_LEN = 16;
 const IV_LEN = 12;
 const VALID_CATEGORIES = new Set(['工作系统', '个人账号', '邮箱', '开发工具', '服务器', '其他']);
 const VALID_AUTOLOCK = new Set([1, 5, 15, 30]);
+const FACE_MAX_SLOTS = 2;
+const FACE_SLOT_IDS = new Set(['slot1', 'slot2']);
+const FACE_DESCRIPTOR_LEN = 128;
+const FACE_MATCH_THRESHOLD = 0.45;
+
+function normalizeDescriptor(raw) {
+  if (!Array.isArray(raw) || raw.length !== FACE_DESCRIPTOR_LEN) return null;
+  let normSq = 0;
+  const arr = new Array(FACE_DESCRIPTOR_LEN);
+  for (let i = 0; i < FACE_DESCRIPTOR_LEN; i += 1) {
+    const v = Number(raw[i]);
+    if (!Number.isFinite(v)) return null;
+    arr[i] = v;
+    normSq += v * v;
+  }
+  if (normSq < 1e-8) return null;
+  const norm = Math.sqrt(normSq);
+  for (let i = 0; i < FACE_DESCRIPTOR_LEN; i += 1) {
+    arr[i] = Math.round((arr[i] / norm) * 1e6) / 1e6;
+  }
+  return arr;
+}
+
+function euclideanDistance(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return Infinity;
+  let sum = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const d = a[i] - b[i];
+    sum += d * d;
+  }
+  return Math.sqrt(sum);
+}
 
 function makeEntryId() {
   return `pw_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
@@ -130,6 +163,7 @@ function createPasswordVault(options) {
   const onLock = typeof opts.onLock === 'function' ? opts.onLock : () => {};
   const filePath = path.join(userDataDir, 'password-vault.enc.json');
   const prefsPath = path.join(userDataDir, 'password-vault-prefs.json');
+  const facePath = path.join(userDataDir, 'password-vault-face.json');
 
   let activeKey = null; // Buffer (32 bytes)
   let activeSalt = null; // Buffer (16 bytes)
@@ -421,8 +455,217 @@ function createPasswordVault(options) {
     activeSalt = newSalt;
     activeIter = KDF_ITER;
     persistCurrentEntries();
+    rewrapFaceSecretIfNeeded();
     touchActivity();
     return { ok: true, status: getStatus() };
+  }
+
+  /* ---------------- 本机人脸识别解锁（仅存本机 DPAPI 封装派生密钥 + 最多 2 张 128 维特征，绝不上云） ---------------- */
+
+  function readFaceStore() {
+    try {
+      if (!fs.existsSync(facePath)) return { version: 1, slots: [], wrappedKeyEnc: '', boundSalt: '', boundIter: KDF_ITER };
+      const parsed = JSON.parse(fs.readFileSync(facePath, 'utf8'));
+      const slots = Array.isArray(parsed && parsed.slots)
+        ? parsed.slots
+            .filter((s) => s && FACE_SLOT_IDS.has(s.id) && normalizeDescriptor(s.descriptor))
+            .slice(0, FACE_MAX_SLOTS)
+            .map((s) => ({
+              id: s.id,
+              name: String(s.name || (s.id === 'slot1' ? '人脸 1' : '人脸 2')).trim().slice(0, 24) || '已录入人脸',
+              descriptor: normalizeDescriptor(s.descriptor),
+              enrolledAt: String(s.enrolledAt || ''),
+            }))
+        : [];
+      return {
+        version: 1,
+        slots,
+        wrappedKeyEnc: typeof (parsed && parsed.wrappedKeyEnc) === 'string' ? parsed.wrappedKeyEnc : '',
+        boundSalt: typeof (parsed && parsed.boundSalt) === 'string' ? parsed.boundSalt : '',
+        boundIter: Number(parsed && parsed.boundIter) || KDF_ITER,
+      };
+    } catch (_) {
+      return { version: 1, slots: [], wrappedKeyEnc: '', boundSalt: '', boundIter: KDF_ITER };
+    }
+  }
+
+  function writeFaceStore(store) {
+    writeAtomic(facePath, JSON.stringify(store, null, 2) + '\n');
+  }
+
+  function wrapActiveKeyForFace() {
+    if (!activeKey || !activeSalt) return null;
+    const payload = JSON.stringify({
+      k: activeKey.toString('base64'),
+      s: activeSalt.toString('base64'),
+      i: activeIter || KDF_ITER,
+    });
+    return {
+      wrappedKeyEnc: cloudVault.protectSecret(payload),
+      boundSalt: activeSalt.toString('base64'),
+      boundIter: activeIter || KDF_ITER,
+    };
+  }
+
+  function rewrapFaceSecretIfNeeded() {
+    const store = readFaceStore();
+    if (!store.slots.length) return;
+    const wrapped = wrapActiveKeyForFace();
+    if (!wrapped) return;
+    store.wrappedKeyEnc = wrapped.wrappedKeyEnc;
+    store.boundSalt = wrapped.boundSalt;
+    store.boundIter = wrapped.boundIter;
+    writeFaceStore(store);
+  }
+
+  function getFaceStatus() {
+    const store = readFaceStore();
+    const env = readEnvelope();
+    const boundSaltMatches = Boolean(env && store.wrappedKeyEnc && store.boundSalt && store.boundSalt === env.salt);
+    return {
+      maxSlots: FACE_MAX_SLOTS,
+      enrolledCount: store.slots.length,
+      slots: store.slots.map((s) => ({
+        id: s.id,
+        name: s.name,
+        enrolledAt: s.enrolledAt,
+      })),
+      boundSaltMatches,
+      ready: store.slots.length > 0 && boundSaltMatches,
+      needsRebind: store.slots.length > 0 && !boundSaltMatches,
+    };
+  }
+
+  function enrollFace({ slotId, name, descriptor } = {}) {
+    if (!activeKey || !activeSalt || !Array.isArray(unlockedEntries)) {
+      return { ok: false, error: '请先输入主密码解锁密码本，再录入人脸' };
+    }
+    const id = String(slotId || '').trim();
+    if (!FACE_SLOT_IDS.has(id)) {
+      return { ok: false, error: '仅支持人脸槽位 1 和 2' };
+    }
+    const norm = normalizeDescriptor(descriptor);
+    if (!norm) {
+      return { ok: false, error: '人脸特征数据无效，请重新对准摄像头录入' };
+    }
+    const wrapped = wrapActiveKeyForFace();
+    if (!wrapped || !wrapped.wrappedKeyEnc) {
+      return { ok: false, error: '无法使用系统安全存储封装密钥' };
+    }
+    const store = readFaceStore();
+    const label = String(name || (id === 'slot1' ? '本人' : '备用人脸')).trim().slice(0, 24) || (id === 'slot1' ? '本人' : '备用人脸');
+    const nextSlot = {
+      id,
+      name: label,
+      descriptor: norm,
+      enrolledAt: new Date().toISOString(),
+    };
+    const others = store.slots.filter((s) => s.id !== id);
+    store.slots = [...others, nextSlot].sort((a, b) => a.id.localeCompare(b.id));
+    store.wrappedKeyEnc = wrapped.wrappedKeyEnc;
+    store.boundSalt = wrapped.boundSalt;
+    store.boundIter = wrapped.boundIter;
+    writeFaceStore(store);
+    touchActivity();
+    return { ok: true, faceStatus: getFaceStatus() };
+  }
+
+  function deleteFace(slotId) {
+    if (!activeKey || !activeSalt || !Array.isArray(unlockedEntries)) {
+      return { ok: false, error: '请先解锁密码本后再删除人脸' };
+    }
+    const id = String(slotId || '').trim();
+    const store = readFaceStore();
+    store.slots = store.slots.filter((s) => s.id !== id);
+    if (!store.slots.length) {
+      store.wrappedKeyEnc = '';
+      store.boundSalt = '';
+    }
+    writeFaceStore(store);
+    touchActivity();
+    return { ok: true, faceStatus: getFaceStatus() };
+  }
+
+  function rebindFaceAfterUnlock() {
+    if (!activeKey || !activeSalt) return { ok: false, error: '密码本尚未解锁' };
+    rewrapFaceSecretIfNeeded();
+    return { ok: true, faceStatus: getFaceStatus() };
+  }
+
+  function unlockWithFace(descriptor) {
+    const env = readEnvelope();
+    if (!env) return { ok: false, error: '尚未创建密码本' };
+    const norm = normalizeDescriptor(descriptor);
+    if (!norm) return { ok: false, error: '未采集到有效人脸特征' };
+    const store = readFaceStore();
+    if (!store.slots.length) {
+      return { ok: false, error: '尚未录入人脸，请先用主密码解锁后录入' };
+    }
+    if (!store.wrappedKeyEnc || store.boundSalt !== env.salt) {
+      return { ok: false, error: '密码本主密码已更新，请先用新主密码解锁一次以同步人脸授权', needsRebind: true };
+    }
+    let bestSlot = null;
+    let bestDist = Infinity;
+    for (const slot of store.slots) {
+      const dist = euclideanDistance(norm, slot.descriptor);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestSlot = slot;
+      }
+    }
+    if (!bestSlot || bestDist > FACE_MATCH_THRESHOLD) {
+      return {
+        ok: false,
+        matched: false,
+        distance: Number.isFinite(bestDist) ? Math.round(bestDist * 1000) / 1000 : null,
+        error: '未匹配到已录入的人脸',
+      };
+    }
+
+    let keyBuf = null;
+    try {
+      const unwrapped = cloudVault.unprotectSecret(store.wrappedKeyEnc);
+      const parsed = JSON.parse(unwrapped || 'null');
+      if (!parsed || !parsed.k || parsed.s !== env.salt) {
+        return { ok: false, error: '人脸授权密钥已失效，请用主密码解锁后重新绑定', needsRebind: true };
+      }
+      keyBuf = Buffer.from(String(parsed.k), 'base64');
+      if (keyBuf.length !== KEY_LEN) {
+        throw new Error('密钥长度异常');
+      }
+      const salt = Buffer.from(String(env.salt || ''), 'base64');
+      const iter = Number(env.iter) || KDF_ITER;
+      const plain = decryptWithKey(keyBuf, env);
+      const list = Array.isArray(plain && plain.entries)
+        ? plain.entries.map((item) => {
+            const entry = normalizeEntry(item, item);
+            if (item && item.updatedAt) entry.updatedAt = String(item.updatedAt);
+            return entry;
+          })
+        : [];
+      if (activeKey) {
+        try { activeKey.fill(0); } catch (_) {}
+      }
+      activeKey = keyBuf;
+      activeSalt = salt;
+      activeIter = iter;
+      unlockedEntries = list;
+      lastUpdatedAt = String((plain && plain.updatedAt) || env.updatedAt || '');
+      scheduleAutoLock();
+      return {
+        ok: true,
+        matched: true,
+        matchedSlot: { id: bestSlot.id, name: bestSlot.name },
+        distance: Math.round(bestDist * 1000) / 1000,
+        status: getStatus(),
+        entries: getEntries(),
+      };
+    } catch (_) {
+      if (keyBuf) {
+        try { keyBuf.fill(0); } catch (_) {}
+      }
+      return { ok: false, error: '人脸密钥解密失败，请使用主密码解锁', needsRebind: true };
+    }
   }
 
   function setAutoLockMinutes(minutes) {
@@ -503,6 +746,11 @@ function createPasswordVault(options) {
     applyRemoteEnvelope,
     exportEncryptedFile,
     importEncryptedFile,
+    getFaceStatus,
+    enrollFace,
+    deleteFace,
+    rebindFaceAfterUnlock,
+    unlockWithFace,
     stop,
   };
 }
@@ -513,6 +761,10 @@ module.exports = {
   KDF_ITER,
   ALG_NAME,
   VALID_CATEGORIES,
+  FACE_MAX_SLOTS,
+  FACE_MATCH_THRESHOLD,
+  normalizeDescriptor,
+  euclideanDistance,
   isValidEnvelope,
   generatePassword,
   createPasswordVault,

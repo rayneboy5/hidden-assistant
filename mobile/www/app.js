@@ -9,7 +9,7 @@
  *   - Schema v3：任务看板与项目默认解耦，仅显式勾选「联动项目」才关联
  */
 
-const APP_VERSION = '2.4.2';
+const APP_VERSION = '2.5.0';
 const GITHUB_REPO = 'rayneboy5/hidden-assistant';
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -914,12 +914,16 @@ function renderAll() {
 }
 
 function switchTab(tab) {
+  if (tab !== 'vault') stopMobileFaceFlows();
   activeTab = tab;
   const titles = { kanban: '任务看板', projects: '项目管理', home: '个人工作台', cloud: '账号与云同步', vault: '加密密码本' };
   el.subTitle.textContent = titles[tab] || '隐藏式个人助手';
   $$('.m-view').forEach((v) => v.classList.toggle('is-active', v.dataset.tab === tab));
   el.tabbar.querySelectorAll('[data-nav]').forEach((b) => b.classList.toggle('is-on', b.dataset.nav === tab));
-  if (tab === 'vault') renderMobileVault();
+  if (tab === 'vault') {
+    renderMobileVault();
+    onEnterMobileVaultTab();
+  }
 }
 
 /* ---------------- 事件 ---------------- */
@@ -1502,6 +1506,8 @@ el.btnTheme.addEventListener('click', () => {
 
 const M_VAULT_STORAGE_KEY = 'ha.mobile.vault.enc.v1';
 const M_VAULT_BACKUP_KEY = 'ha.mobile.vault.enc.v1.bak';
+const M_VAULT_BIO_KEY = 'ha.mobile.vault.bio.v1';
+const M_VAULT_UNLOCK_MODE_KEY = 'ha.mobile.vault.unlockMode';
 const M_VAULT_SCHEMA = 'saint-password-vault/v1';
 const M_VAULT_ITER = 200000;
 const M_VAULT_IDLE_MS = 5 * 60 * 1000;
@@ -1532,6 +1538,7 @@ const MV_ICONS = {
 };
 
 let mvKey = null; // CryptoKey，只放内存，上锁即丢弃
+let mvKeyRawB64 = ''; // 派生密钥原始字节 base64，仅解锁态放内存用于写入系统 Keystore，上锁即清空
 let mvSaltB64 = '';
 let mvIter = M_VAULT_ITER;
 let mvEntries = null;
@@ -1581,21 +1588,31 @@ function sameVaultCipher(a, b) {
   return Boolean(a && b && a.data === b.data && a.tag === b.tag);
 }
 
-async function deriveVaultKey(passphrase, saltBytes, iter) {
-  const rawKey = await window.crypto.subtle.importKey(
+async function importRawVaultKey(rawBytes) {
+  return window.crypto.subtle.importKey('raw', rawBytes, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function deriveVaultKeyBundle(passphrase, saltBytes, iter) {
+  const baseKey = await window.crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode(passphrase),
     'PBKDF2',
     false,
-    ['deriveKey']
+    ['deriveBits']
   );
-  return window.crypto.subtle.deriveKey(
+  const bits = await window.crypto.subtle.deriveBits(
     { name: 'PBKDF2', salt: saltBytes, iterations: iter, hash: 'SHA-256' },
-    rawKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt']
+    baseKey,
+    256
   );
+  const rawBytes = new Uint8Array(bits);
+  const key = await importRawVaultKey(rawBytes);
+  return { key, rawB64: bufToB64(rawBytes) };
+}
+
+async function deriveVaultKey(passphrase, saltBytes, iter) {
+  const bundle = await deriveVaultKeyBundle(passphrase, saltBytes, iter);
+  return bundle.key;
 }
 
 async function encryptVaultWithKey(key, saltB64, iter, entries) {
@@ -1816,6 +1833,7 @@ function scheduleMobileVaultLock() {
 }
 
 function lockMobileVault(toastMsg = '') {
+  stopMobileFaceFlows();
   if (mvLockTimer) {
     clearTimeout(mvLockTimer);
     mvLockTimer = null;
@@ -1826,12 +1844,14 @@ function lockMobileVault(toastMsg = '') {
   }
   const had = Boolean(mvKey);
   mvKey = null;
+  mvKeyRawB64 = '';
   mvSaltB64 = '';
   mvIter = M_VAULT_ITER;
   mvEntries = null;
   mvFilterCat = 'ALL';
   mvRevealed.clear();
   closeMobileVaultEditor();
+  closeMobileBioModal();
   ['#m-v-unlock-pwd', '#m-v-search'].forEach((sel) => {
     const input = $(sel);
     if (input) input.value = '';
@@ -1983,6 +2003,8 @@ function renderMobileVault() {
   lockEl.hidden = state !== 'locked';
   unlockedEl.hidden = state !== 'unlocked';
   $('#m-v-hero').classList.toggle('is-unlocked', unlocked);
+  const bioHeroBtn = $('#m-v-btn-bio');
+  if (bioHeroBtn) bioHeroBtn.hidden = !unlocked;
   $('#m-v-btn-lock').hidden = !unlocked;
   $('#m-v-btn-new').hidden = !unlocked;
   $('#m-v-hero-icon').innerHTML = unlocked ? MV_ICONS.unlock : MV_ICONS.lock;
@@ -2029,11 +2051,13 @@ function renderMobileVault() {
     pullBtn.disabled = mvBusy === 'pull';
     pullBtn.textContent = mvBusy === 'pull' ? '正在拉取…' : '从云端拉取最新版本';
     $('#m-v-lock-tip').textContent = loggedIn
-      ? '主密码只在本机用来解密，不保存、不上传'
+      ? '主密码只在本机用来解密，不保存、不上传；支持主密码、刷脸或指纹解锁'
       : '登录「云同步」后可与电脑端互通';
+    renderMobileBioUi();
     return;
   }
 
+  renderMobileBioUi();
   renderMobileVaultList();
 }
 
@@ -2274,9 +2298,10 @@ function initMobileVault() {
       }
       const saltBytes = window.crypto.getRandomValues(new Uint8Array(16));
       const saltB64 = bufToB64(saltBytes);
-      const key = await deriveVaultKey(p1, saltBytes, M_VAULT_ITER);
-      writeLocalVaultEnv(await encryptVaultWithKey(key, saltB64, M_VAULT_ITER, []));
-      mvKey = key;
+      const bundle = await deriveVaultKeyBundle(p1, saltBytes, M_VAULT_ITER);
+      writeLocalVaultEnv(await encryptVaultWithKey(bundle.key, saltB64, M_VAULT_ITER, []));
+      mvKey = bundle.key;
+      mvKeyRawB64 = bundle.rawB64;
       mvSaltB64 = saltB64;
       mvIter = M_VAULT_ITER;
       mvEntries = [];
@@ -2323,9 +2348,10 @@ function initMobileVault() {
     renderMobileVault();
     try {
       const iter = Number(env.iter) || M_VAULT_ITER;
-      const key = await deriveVaultKey(pwd, b64ToBuf(env.salt), iter);
-      const plain = await decryptVaultWithKey(key, env);
-      mvKey = key;
+      const bundle = await deriveVaultKeyBundle(pwd, b64ToBuf(env.salt), iter);
+      const plain = await decryptVaultWithKey(bundle.key, env);
+      mvKey = bundle.key;
+      mvKeyRawB64 = bundle.rawB64;
       mvSaltB64 = env.salt;
       mvIter = iter;
       mvEntries = Array.isArray(plain && plain.entries) ? plain.entries : [];
@@ -2337,6 +2363,7 @@ function initMobileVault() {
       }
       setMvError('#m-v-unlock-err', '');
       scheduleMobileVaultLock();
+      rebindMobileBioSecretIfNeeded().catch(() => {});
       const mainEl = $('.m-main');
       if (mainEl) mainEl.scrollTop = 0;
       toast('已解锁');
@@ -2490,6 +2517,7 @@ function initMobileVault() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      stopMobileFaceFlows();
       // 手机端输入法切换、系统自动填充弹窗等会触发极短的 hidden，给 15 秒宽限期避免误锁
       if (mvKey && !mvBgLockTimer) {
         mvBgLockTimer = setTimeout(() => {
@@ -2505,6 +2533,642 @@ function initMobileVault() {
     }
     scheduleMobileVaultSync(600);
   });
+
+  initMobileBioEvents();
+}
+
+/* ---------------- 手机端密码本：人脸识别（2 槽位）+ 指纹识别 ---------------- */
+
+let mvBio = readJson(M_VAULT_BIO_KEY, {
+  fingerprintEnabled: false,
+  faces: [],
+  boundSalt: '',
+  webFallbackSecret: '',
+});
+if (!Array.isArray(mvBio.faces)) mvBio.faces = [];
+
+let mvBioCaps = {
+  biometricAvailable: false,
+  biometricStatus: 'unknown',
+  hasProtectedSecret: false,
+  cameraGranted: false,
+};
+let mvFaceModelsReady = false;
+let mvUnlockMode = localStorage.getItem(M_VAULT_UNLOCK_MODE_KEY) || 'password';
+if (!['password', 'face', 'fingerprint'].includes(mvUnlockMode)) mvUnlockMode = 'password';
+let mvFaceRunId = 0;
+let mvBioBusy = false;
+
+function getNativeBiometric() {
+  const cap = window.Capacitor;
+  if (!cap || !cap.Plugins) return null;
+  return cap.Plugins.VaultBiometric || null;
+}
+
+function saveMvBioMeta() {
+  writeJson(M_VAULT_BIO_KEY, mvBio);
+}
+
+async function saveMobileBioProtectedSecret() {
+  if (!mvKeyRawB64 || !mvSaltB64) throw new Error('密码本尚未解锁');
+  const secret = JSON.stringify({ k: mvKeyRawB64, s: mvSaltB64, i: mvIter || M_VAULT_ITER });
+  const bio = getNativeBiometric();
+  if (bio && typeof bio.saveProtectedSecret === 'function') {
+    await bio.saveProtectedSecret({ secret });
+    mvBio.webFallbackSecret = '';
+    mvBioCaps.hasProtectedSecret = true;
+  } else {
+    // 非原生浏览器预览模式兜底（原生 Android 安装包一律走硬件 Keystore）
+    mvBio.webFallbackSecret = secret;
+    mvBioCaps.hasProtectedSecret = true;
+  }
+  mvBio.boundSalt = mvSaltB64;
+  saveMvBioMeta();
+}
+
+async function clearMobileBioProtectedSecretIfEmpty() {
+  if (mvBio.fingerprintEnabled || mvBio.faces.length > 0) return;
+  const bio = getNativeBiometric();
+  if (bio && typeof bio.clearProtectedSecret === 'function') {
+    await bio.clearProtectedSecret().catch(() => {});
+  }
+  mvBio.boundSalt = '';
+  mvBio.webFallbackSecret = '';
+  mvBioCaps.hasProtectedSecret = false;
+  saveMvBioMeta();
+}
+
+async function rebindMobileBioSecretIfNeeded() {
+  const env = readLocalVaultEnv();
+  if (!env) return;
+  if (!mvBio.fingerprintEnabled && mvBio.faces.length === 0) return;
+  if (mvBio.boundSalt === env.salt && mvBioCaps.hasProtectedSecret) return;
+  await saveMobileBioProtectedSecret();
+  renderMobileBioUi();
+}
+
+async function unlockMobileWithProtectedSecretJson(secretJson, viaLabel) {
+  const env = readLocalVaultEnv();
+  if (!env) throw new Error('本机还没有密码本密文');
+  let parsed = null;
+  try {
+    parsed = JSON.parse(String(secretJson || ''));
+  } catch (_) {}
+  if (!parsed || !parsed.k || parsed.s !== env.salt) {
+    throw new Error('密码本主密码已变更，请先输入一次新主密码解锁以自动同步快捷授权');
+  }
+  const key = await importRawVaultKey(b64ToBuf(parsed.k));
+  const plain = await decryptVaultWithKey(key, env);
+  mvKey = key;
+  mvKeyRawB64 = String(parsed.k);
+  mvSaltB64 = env.salt;
+  mvIter = Number(parsed.i || env.iter) || M_VAULT_ITER;
+  mvEntries = Array.isArray(plain && plain.entries) ? plain.entries : [];
+  mvFilterCat = 'ALL';
+  mvRevealed.clear();
+  setMvError('#m-v-unlock-err', '');
+  scheduleMobileVaultLock();
+  const mainEl = $('.m-main');
+  if (mainEl) mainEl.scrollTop = 0;
+  renderMobileVault();
+  toast(`${viaLabel}解锁成功`);
+}
+
+function stopMobileFaceFlows() {
+  mvFaceRunId += 1;
+  mvBioBusy = false;
+  if (window.MobileFaceAuth) {
+    window.MobileFaceAuth.stopCamera($('#m-v-face-video'));
+    window.MobileFaceAuth.stopCamera($('#m-vb-enroll-video'));
+  }
+  const ph = $('#m-v-face-placeholder');
+  if (ph) ph.hidden = false;
+  const ring = $('#m-v-face-ring');
+  if (ring) ring.classList.remove('is-scanning', 'is-ok', 'is-err');
+  const stage = $('#m-vb-enroll-stage');
+  if (stage) stage.hidden = true;
+}
+
+function setMvBioText(sel, text, tone = '') {
+  const node = $(sel);
+  if (!node) return;
+  node.textContent = String(text || '');
+  node.classList.toggle('is-ok', tone === 'ok');
+  node.classList.toggle('is-err', tone === 'err');
+}
+
+function updateMvFaceDlProgress(barSel, txtSel, p) {
+  const pct = Math.max(0, Math.min(100, Number(p && p.percent) || 0));
+  const bar = $(barSel);
+  const txt = $(txtSel);
+  if (bar) bar.style.width = `${pct}%`;
+  if (txt) {
+    const file = p && p.currentFile ? `（${p.currentFile}）` : '';
+    txt.textContent = pct >= 100 ? '离线模型已缓存，正在加载…' : `首次下载离线人脸模型 ${pct}% ${file}`;
+  }
+}
+
+async function refreshMobileBioCaps() {
+  const bio = getNativeBiometric();
+  if (bio && typeof bio.getCapabilities === 'function') {
+    try {
+      const caps = await bio.getCapabilities();
+      if (caps) mvBioCaps = { ...mvBioCaps, ...caps };
+    } catch (_) {}
+  } else {
+    mvBioCaps = {
+      biometricAvailable: false,
+      biometricStatus: 'web_unsupported',
+      hasProtectedSecret: Boolean(mvBio.webFallbackSecret),
+      cameraGranted: false,
+    };
+  }
+  if (window.MobileFaceAuth && typeof window.MobileFaceAuth.getModelsStatus === 'function') {
+    try {
+      const ms = await window.MobileFaceAuth.getModelsStatus();
+      mvFaceModelsReady = Boolean(ms && ms.ready);
+    } catch (_) {}
+  }
+  renderMobileBioUi();
+}
+
+function isMobileBioSaltReady() {
+  const env = readLocalVaultEnv();
+  return Boolean(env && mvBio.boundSalt && mvBio.boundSalt === env.salt && mvBioCaps.hasProtectedSecret);
+}
+
+function renderMobileBioUi() {
+  const modes = $('#m-v-unlock-modes');
+  if (modes) {
+    modes.querySelectorAll('[data-mv-mode]').forEach((btn) => {
+      btn.classList.toggle('is-on', btn.dataset.mvMode === mvUnlockMode);
+    });
+  }
+  const pPwd = $('#m-v-panel-pwd');
+  const pFace = $('#m-v-panel-face');
+  const pFp = $('#m-v-panel-fp');
+  if (pPwd) pPwd.hidden = mvUnlockMode !== 'password';
+  if (pFace) pFace.hidden = mvUnlockMode !== 'face';
+  if (pFp) pFp.hidden = mvUnlockMode !== 'fingerprint';
+
+  // 指纹解锁面板文案
+  const fpGo = $('#m-v-fp-go');
+  if (fpGo) {
+    if (!getNativeBiometric()) {
+      setMvBioText('#m-v-fp-status', '指纹识别仅在手机安装包（APK）中可用，请使用主密码或人脸识别');
+      fpGo.disabled = true;
+    } else if (!mvBio.fingerprintEnabled) {
+      setMvBioText('#m-v-fp-status', '尚未开启指纹解锁：先用主密码解锁，点右上角「刷脸/指纹」开启');
+      fpGo.disabled = true;
+    } else if (!isMobileBioSaltReady()) {
+      setMvBioText('#m-v-fp-status', '密码本主密码已更新，请先用新主密码解锁一次以自动同步指纹授权', 'err');
+      fpGo.disabled = true;
+    } else {
+      setMvBioText('#m-v-fp-status', '点击下方按钮验证手机指纹，秒开密码本');
+      fpGo.disabled = false;
+    }
+  }
+
+  // 管理弹层状态
+  const fpToggle = $('#m-vb-fp-toggle');
+  const fpTip = $('#m-vb-fp-tip');
+  if (fpToggle) {
+    fpToggle.checked = Boolean(mvBio.fingerprintEnabled);
+    fpToggle.disabled = !mvBioCaps.biometricAvailable && !mvBio.fingerprintEnabled;
+  }
+  if (fpTip) {
+    if (!getNativeBiometric()) {
+      fpTip.textContent = '仅在 Android 安装包中支持系统指纹';
+    } else if (mvBioCaps.biometricAvailable) {
+      fpTip.textContent = mvBio.fingerprintEnabled ? '已启用 · 锁定页可直接按指纹秒开' : '开启后可在锁定页直接用手机指纹解锁';
+    } else if (mvBioCaps.biometricStatus === 'none_enrolled') {
+      fpTip.textContent = '请先在手机「设置 → 指纹与密码」录入系统指纹';
+    } else {
+      fpTip.textContent = '当前设备不支持系统指纹识别';
+    }
+  }
+
+  const modelTip = $('#m-vb-model-tip');
+  if (modelTip) {
+    modelTip.textContent = mvFaceModelsReady ? '离线模型已缓存' : '首次录入自动下载约 4.2MB';
+  }
+
+  const slotMap = new Map((mvBio.faces || []).map((s) => [s.id, s]));
+  ['slot1', 'slot2'].forEach((id) => {
+    const slot = slotMap.get(id);
+    const nameEl = $(`#m-vb-name-${id}`);
+    const stEl = $(`#m-vb-state-${id}`);
+    const enBtn = $(`#m-vb-enroll-${id}`);
+    const delBtn = $(`#m-vb-del-${id}`);
+    if (nameEl && document.activeElement !== nameEl && slot && slot.name) {
+      nameEl.value = slot.name;
+    }
+    if (stEl) {
+      if (slot) {
+        const t = mvFmtTime(slot.enrolledAt);
+        stEl.textContent = t ? `已录入 · ${t}` : '已录入';
+        stEl.classList.add('is-ok');
+      } else {
+        stEl.textContent = '未录入';
+        stEl.classList.remove('is-ok');
+      }
+    }
+    if (enBtn) enBtn.textContent = slot ? '重新录入' : `录入${id === 'slot1' ? '人脸 1' : '人脸 2'}`;
+    if (delBtn) delBtn.hidden = !slot;
+  });
+}
+
+async function startMobileFaceUnlock() {
+  stopMobileFaceFlows();
+  const env = readLocalVaultEnv();
+  if (!env || mvKey || activeTab !== 'vault' || mvUnlockMode !== 'face') return;
+
+  const retryBtn = $('#m-v-face-retry');
+  if (retryBtn) retryBtn.hidden = true;
+
+  if (!mvBio.faces.length) {
+    setMvBioText('#m-v-face-status', '尚未录入人脸：请先用主密码解锁，点右上角「刷脸/指纹」录入（支持 2 张人脸）');
+    return;
+  }
+  if (!isMobileBioSaltReady()) {
+    setMvBioText('#m-v-face-status', '主密码已变更，请先用新主密码解锁一次以自动同步刷脸授权', 'err');
+    return;
+  }
+  if (!window.MobileFaceAuth) {
+    setMvBioText('#m-v-face-status', '人脸识别模块未加载，请改用主密码解锁', 'err');
+    return;
+  }
+
+  const runId = ++mvFaceRunId;
+  mvBioBusy = true;
+  const videoEl = $('#m-v-face-video');
+  const phEl = $('#m-v-face-placeholder');
+  const ringEl = $('#m-v-face-ring');
+  const dlBox = $('#m-v-face-dl');
+
+  try {
+    if (!mvFaceModelsReady && dlBox) dlBox.hidden = false;
+    setMvBioText('#m-v-face-status', mvFaceModelsReady ? '正在打开前置摄像头…' : '首次使用正在下载并缓存离线人脸模型…');
+    if (ringEl) ringEl.classList.add('is-scanning');
+
+    await window.MobileFaceAuth.ensureLoaded((p) => {
+      if (runId !== mvFaceRunId) return;
+      updateMvFaceDlProgress('#m-v-face-dl-bar', '#m-v-face-dl-txt', p);
+    });
+    mvFaceModelsReady = true;
+    if (dlBox) dlBox.hidden = true;
+    if (runId !== mvFaceRunId) return;
+
+    await window.MobileFaceAuth.startCamera(videoEl);
+    if (runId !== mvFaceRunId) {
+      window.MobileFaceAuth.stopCamera(videoEl);
+      return;
+    }
+    if (phEl) phEl.hidden = true;
+    setMvBioText('#m-v-face-status', '请正对前置摄像头，正在快速识别…');
+
+    const started = Date.now();
+    const timeoutMs = 20000;
+    let streakSlotId = '';
+    let streakCount = 0;
+
+    while (runId === mvFaceRunId && Date.now() - started < timeoutMs) {
+      const det = await window.MobileFaceAuth.detectDescriptor(videoEl, { scoreThreshold: 0.5 });
+      if (runId !== mvFaceRunId) return;
+      if (!det.ok) {
+        streakSlotId = '';
+        streakCount = 0;
+        setMvBioText('#m-v-face-status', '未检测到清晰人脸，请正对镜头并保持光线充足');
+        await new Promise((r) => setTimeout(r, 220));
+        continue;
+      }
+      const m = window.MobileFaceAuth.matchSlots(det.descriptor, mvBio.faces);
+      if (m.matched && m.slot) {
+        if (m.slot.id === streakSlotId) streakCount += 1;
+        else {
+          streakSlotId = m.slot.id;
+          streakCount = 1;
+        }
+        if (streakCount >= 2) {
+          if (ringEl) {
+            ringEl.classList.remove('is-scanning', 'is-err');
+            ringEl.classList.add('is-ok');
+          }
+          setMvBioText('#m-v-face-status', `识别成功 · ${m.slot.name}`, 'ok');
+          window.MobileFaceAuth.stopCamera(videoEl);
+
+          const bio = getNativeBiometric();
+          let secretJson = '';
+          if (bio && typeof bio.getFaceProtectedSecret === 'function') {
+            const res = await bio.getFaceProtectedSecret();
+            if (!res || !res.ok || !res.secret) throw new Error((res && res.error) || '读取授权密钥失败');
+            secretJson = res.secret;
+          } else {
+            secretJson = mvBio.webFallbackSecret;
+          }
+          await new Promise((r) => setTimeout(r, 220));
+          if (runId !== mvFaceRunId) return;
+          mvBioBusy = false;
+          await unlockMobileWithProtectedSecretJson(secretJson, `刷脸（${m.slot.name}）`);
+          return;
+        }
+        setMvBioText('#m-v-face-status', `正在确认身份（${m.slot.name}）…`);
+        await new Promise((r) => setTimeout(r, 150));
+      } else {
+        streakSlotId = '';
+        streakCount = 0;
+        setMvBioText('#m-v-face-status', '人脸不匹配，请正对镜头重试…', 'err');
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }
+
+    if (runId !== mvFaceRunId) return;
+    window.MobileFaceAuth.stopCamera(videoEl);
+    if (phEl) phEl.hidden = false;
+    if (ringEl) {
+      ringEl.classList.remove('is-scanning');
+      ringEl.classList.add('is-err');
+    }
+    setMvBioText('#m-v-face-status', '识别超时，点下方重试或切回主密码解锁', 'err');
+    if (retryBtn) retryBtn.hidden = false;
+  } catch (err) {
+    if (runId !== mvFaceRunId) return;
+    window.MobileFaceAuth.stopCamera(videoEl);
+    if (dlBox) dlBox.hidden = true;
+    if (phEl) phEl.hidden = false;
+    if (ringEl) {
+      ringEl.classList.remove('is-scanning');
+      ringEl.classList.add('is-err');
+    }
+    setMvBioText('#m-v-face-status', (err && err.message) || '人脸识别失败', 'err');
+    if (retryBtn) retryBtn.hidden = false;
+  } finally {
+    if (runId === mvFaceRunId) mvBioBusy = false;
+  }
+}
+
+async function triggerMobileFingerprintUnlock() {
+  if (mvBioBusy || mvKey) return;
+  const bio = getNativeBiometric();
+  if (!bio || typeof bio.authenticateFingerprint !== 'function') {
+    toast('请在手机安装包（APK）中使用指纹解锁');
+    return;
+  }
+  if (!mvBio.fingerprintEnabled || !isMobileBioSaltReady()) {
+    renderMobileBioUi();
+    return;
+  }
+  mvBioBusy = true;
+  setMvBioText('#m-v-fp-status', '请按压指纹传感器…');
+  try {
+    const res = await bio.authenticateFingerprint({
+      title: '指纹解锁密码本',
+      subtitle: '验证指纹以解密查看账号密码',
+      negativeText: '改用主密码',
+      verifyOnly: false,
+    });
+    if (res && res.ok && res.secret) {
+      await unlockMobileWithProtectedSecretJson(res.secret, '指纹');
+      return;
+    }
+    if (res && res.canceled) {
+      setMvBioText('#m-v-fp-status', '已取消指纹验证，可再次点击或切回主密码');
+    } else {
+      const msg = (res && res.error) || '指纹验证失败';
+      setMvBioText('#m-v-fp-status', msg, 'err');
+      toast(msg);
+    }
+  } catch (err) {
+    const msg = (err && err.message) || '指纹验证出错';
+    setMvBioText('#m-v-fp-status', msg, 'err');
+    toast(msg);
+  } finally {
+    mvBioBusy = false;
+  }
+}
+
+function setMobileUnlockMode(mode, autoTrigger = true) {
+  const next = ['password', 'face', 'fingerprint'].includes(mode) ? mode : 'password';
+  mvUnlockMode = next;
+  try { localStorage.setItem(M_VAULT_UNLOCK_MODE_KEY, next); } catch (_) {}
+  if (next !== 'face') stopMobileFaceFlows();
+  renderMobileBioUi();
+  if (!autoTrigger || mvKey || !readLocalVaultEnv() || activeTab !== 'vault') return;
+  if (next === 'face') {
+    startMobileFaceUnlock();
+  } else if (next === 'fingerprint' && mvBio.fingerprintEnabled && isMobileBioSaltReady()) {
+    triggerMobileFingerprintUnlock();
+  }
+}
+
+async function onEnterMobileVaultTab() {
+  await refreshMobileBioCaps();
+  if (activeTab !== 'vault' || mvKey || !readLocalVaultEnv()) return;
+  if (mvUnlockMode === 'face' && mvBio.faces.length > 0 && isMobileBioSaltReady()) {
+    startMobileFaceUnlock();
+  }
+}
+
+function openMobileBioModal() {
+  if (!mvKey) return toast('请先解锁密码本');
+  stopMobileFaceFlows();
+  const modal = $('#m-vault-bio-modal');
+  if (modal) modal.hidden = false;
+  refreshMobileBioCaps();
+}
+
+function closeMobileBioModal() {
+  stopMobileFaceFlows();
+  const modal = $('#m-vault-bio-modal');
+  if (modal) modal.hidden = true;
+}
+
+function renderMvEnrollDots(count) {
+  const box = $('#m-vb-enroll-dots');
+  if (!box) return;
+  box.querySelectorAll('i').forEach((dot, idx) => dot.classList.toggle('is-done', idx < count));
+}
+
+async function startMobileFaceEnroll(slotId) {
+  stopMobileFaceFlows();
+  if (!mvKey || !mvKeyRawB64) return toast('请先解锁密码本后再录入人脸');
+  if (!window.MobileFaceAuth) return toast('人脸识别模块未加载');
+
+  const runId = ++mvFaceRunId;
+  mvBioBusy = true;
+  const nameInput = $(`#m-vb-name-${slotId}`);
+  const slotName = (nameInput && nameInput.value.trim()) || (slotId === 'slot1' ? '本人' : '备用人脸');
+  const dlBox = $('#m-vb-dl');
+  const stage = $('#m-vb-enroll-stage');
+  const videoEl = $('#m-vb-enroll-video');
+
+  try {
+    if (!mvFaceModelsReady && dlBox) dlBox.hidden = false;
+    if (stage) stage.hidden = false;
+    renderMvEnrollDots(0);
+    setMvBioText('#m-vb-enroll-status', mvFaceModelsReady ? '正在打开前置摄像头…' : '首次录入正在下载离线人脸模型…');
+
+    await window.MobileFaceAuth.ensureLoaded((p) => {
+      if (runId !== mvFaceRunId) return;
+      updateMvFaceDlProgress('#m-vb-dl-bar', '#m-vb-dl-txt', p);
+    });
+    mvFaceModelsReady = true;
+    if (dlBox) dlBox.hidden = true;
+    if (runId !== mvFaceRunId) return;
+
+    await window.MobileFaceAuth.startCamera(videoEl);
+    if (runId !== mvFaceRunId) {
+      window.MobileFaceAuth.stopCamera(videoEl);
+      return;
+    }
+    setMvBioText('#m-vb-enroll-status', `正在录入「${slotName}」：请正对镜头保持不动…`);
+
+    const samples = [];
+    const deadline = Date.now() + 25000;
+    while (runId === mvFaceRunId && samples.length < 3 && Date.now() < deadline) {
+      const det = await window.MobileFaceAuth.detectDescriptor(videoEl, { scoreThreshold: 0.56 });
+      if (runId !== mvFaceRunId) return;
+      if (!det.ok) {
+        setMvBioText('#m-vb-enroll-status', '未检测到清晰正脸，请面对前置摄像头');
+        await new Promise((r) => setTimeout(r, 260));
+        continue;
+      }
+      if (samples.length > 0 && window.MobileFaceAuth.euclidean(samples[0], det.descriptor) > 0.42) {
+        setMvBioText('#m-vb-enroll-status', '请保持同一人正对摄像头');
+        await new Promise((r) => setTimeout(r, 260));
+        continue;
+      }
+      samples.push(det.descriptor);
+      renderMvEnrollDots(samples.length);
+      setMvBioText('#m-vb-enroll-status', `已采集 ${samples.length} / 3 帧，请稍候…`);
+      await new Promise((r) => setTimeout(r, 340));
+    }
+
+    if (runId !== mvFaceRunId) return;
+    window.MobileFaceAuth.stopCamera(videoEl);
+    if (samples.length < 3) throw new Error('录入超时，未采集到足够清晰的画面，请重试');
+
+    const avg = window.MobileFaceAuth.averageDescriptors(samples);
+    await saveMobileBioProtectedSecret();
+    const nextSlot = {
+      id: slotId,
+      name: slotName.slice(0, 20),
+      descriptor: avg,
+      enrolledAt: new Date().toISOString(),
+    };
+    mvBio.faces = [...mvBio.faces.filter((s) => s.id !== slotId), nextSlot].sort((a, b) => a.id.localeCompare(b.id));
+    saveMvBioMeta();
+    if (stage) stage.hidden = true;
+    renderMobileBioUi();
+    toast(`已录入「${slotName}」，下次可直接刷脸解锁`);
+  } catch (err) {
+    if (runId !== mvFaceRunId) return;
+    window.MobileFaceAuth.stopCamera(videoEl);
+    if (dlBox) dlBox.hidden = true;
+    if (stage) stage.hidden = true;
+    toast((err && err.message) || '人脸录入失败');
+  } finally {
+    if (runId === mvFaceRunId) mvBioBusy = false;
+  }
+}
+
+function initMobileBioEvents() {
+  const modeTabs = $('#m-v-unlock-modes');
+  if (modeTabs) {
+    modeTabs.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-mv-mode]');
+      if (btn) setMobileUnlockMode(btn.dataset.mvMode, true);
+    });
+  }
+  const faceRetry = $('#m-v-face-retry');
+  if (faceRetry) faceRetry.addEventListener('click', () => startMobileFaceUnlock());
+  const fpGo = $('#m-v-fp-go');
+  if (fpGo) fpGo.addEventListener('click', () => triggerMobileFingerprintUnlock());
+
+  const bioBtn = $('#m-v-btn-bio');
+  if (bioBtn) bioBtn.addEventListener('click', () => openMobileBioModal());
+  const bioClose = $('#m-vb-close');
+  if (bioClose) bioClose.addEventListener('click', () => closeMobileBioModal());
+  const bioModal = $('#m-vault-bio-modal');
+  if (bioModal) {
+    bioModal.addEventListener('click', (e) => {
+      if (e.target === bioModal) closeMobileBioModal();
+    });
+  }
+  const cancelEnroll = $('#m-vb-enroll-cancel');
+  if (cancelEnroll) {
+    cancelEnroll.addEventListener('click', () => {
+      stopMobileFaceFlows();
+      toast('已取消录入');
+    });
+  }
+
+  const fpToggle = $('#m-vb-fp-toggle');
+  if (fpToggle) {
+    fpToggle.addEventListener('change', async () => {
+      const wantOn = fpToggle.checked;
+      if (!wantOn) {
+        mvBio.fingerprintEnabled = false;
+        saveMvBioMeta();
+        await clearMobileBioProtectedSecretIfEmpty();
+        renderMobileBioUi();
+        toast('已关闭指纹解锁');
+        return;
+      }
+      const bio = getNativeBiometric();
+      if (!bio || typeof bio.authenticateFingerprint !== 'function') {
+        fpToggle.checked = false;
+        toast('仅在 Android 安装包中支持指纹解锁');
+        return;
+      }
+      try {
+        const res = await bio.authenticateFingerprint({
+          title: '验证指纹',
+          subtitle: '验证本机指纹以启用密码本快捷解锁',
+          negativeText: '取消',
+          verifyOnly: true,
+        });
+        if (!res || !res.ok) {
+          fpToggle.checked = false;
+          if (!res || !res.canceled) toast((res && res.error) || '指纹验证未通过');
+          return;
+        }
+        await saveMobileBioProtectedSecret();
+        mvBio.fingerprintEnabled = true;
+        saveMvBioMeta();
+        renderMobileBioUi();
+        toast('指纹解锁已开启');
+      } catch (err) {
+        fpToggle.checked = false;
+        toast((err && err.message) || '开启指纹解锁失败');
+      }
+    });
+  }
+
+  const slotsBox = $('#m-vb-slots');
+  if (slotsBox) {
+    slotsBox.addEventListener('click', async (e) => {
+      const en = e.target.closest('[data-mvb-enroll]');
+      if (en) {
+        startMobileFaceEnroll(en.dataset.mvbEnroll);
+        return;
+      }
+      const del = e.target.closest('[data-mvb-del]');
+      if (del) {
+        const slotId = del.dataset.mvbDel;
+        const slot = mvBio.faces.find((s) => s.id === slotId);
+        const label = (slot && slot.name) || (slotId === 'slot1' ? '人脸 1' : '人脸 2');
+        if (!window.confirm(`确定删除已录入的「${label}」吗？`)) return;
+        mvBio.faces = mvBio.faces.filter((s) => s.id !== slotId);
+        saveMvBioMeta();
+        await clearMobileBioProtectedSecretIfEmpty();
+        renderMobileBioUi();
+        toast(`已删除「${label}」`);
+      }
+    });
+  }
+
+  refreshMobileBioCaps();
 }
 
 /* ---------------- 手机端自动检查更新与覆盖安装 ---------------- */
@@ -2776,7 +3440,13 @@ function setupServiceWorker() {
     if (window.caches) {
       caches
         .keys()
-        .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((k) => k.startsWith('hidden-assistant-mobile-'))
+              .map((k) => caches.delete(k))
+          )
+        )
         .catch(() => {});
     }
     return;

@@ -240,7 +240,7 @@
         <div class="m-card" id="m-update-card">
           <div class="m-card-head">
             <h3>版本与自动更新</h3>
-            <span class="m-muted" id="m-app-ver">v2.4.2</span>
+            <span class="m-muted" id="m-app-ver">v2.5.0</span>
           </div>
           <p class="m-muted" id="m-upd-status">点「检查更新」查看 GitHub 最新版本；覆盖安装将保留 Supabase 配置与本地数据。</p>
           <div class="m-upd-prog" id="m-upd-prog" hidden>
@@ -277,6 +277,7 @@
               <span id="m-v-hero-sub"><span class="mv-hero-algo">AES-256-GCM </span>零知识加密 · 与电脑端互通</span>
             </div>
             <div class="mv-hero-acts">
+              <button class="mv-hero-btn" id="m-v-btn-bio" type="button" hidden>刷脸/指纹</button>
               <button class="mv-hero-btn" id="m-v-btn-lock" type="button" hidden>上锁</button>
               <button class="mv-hero-btn mv-hero-btn--solid" id="m-v-btn-new" type="button" hidden>
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
@@ -326,14 +327,45 @@
               <p class="m-muted" id="m-v-lock-meta">输入主密码解密查看</p>
             </div>
           </div>
-          <form class="m-form" id="m-v-unlock-form" novalidate>
-            <div class="mv-pwd-field">
-              <input id="m-v-unlock-pwd" type="password" placeholder="输入主密码" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" enterkeyhint="go" required />
-              <button class="mv-peek" type="button" data-mv-peek="m-v-unlock-pwd" aria-label="显示密码"></button>
+          <div class="mv-mode-tabs" id="m-v-unlock-modes" role="tablist" aria-label="选择解锁方式">
+            <button class="mv-mode-tab is-on" type="button" data-mv-mode="password">主密码</button>
+            <button class="mv-mode-tab" type="button" data-mv-mode="face">人脸识别</button>
+            <button class="mv-mode-tab" type="button" data-mv-mode="fingerprint">指纹识别</button>
+          </div>
+
+          <div id="m-v-panel-pwd">
+            <form class="m-form" id="m-v-unlock-form" novalidate>
+              <div class="mv-pwd-field">
+                <input id="m-v-unlock-pwd" type="password" placeholder="输入主密码" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" enterkeyhint="go" required />
+                <button class="mv-peek" type="button" data-mv-peek="m-v-unlock-pwd" aria-label="显示密码"></button>
+              </div>
+              <button class="m-btn m-btn--primary m-btn--full" id="m-v-unlock-btn" type="submit">解锁查看</button>
+              <p class="mv-err" id="m-v-unlock-err" hidden></p>
+            </form>
+          </div>
+
+          <div class="mv-bio-panel" id="m-v-panel-face" hidden>
+            <div class="mv-face-ring" id="m-v-face-ring">
+              <video class="mv-face-video" id="m-v-face-video" autoplay playsinline muted></video>
+              <div class="mv-face-placeholder" id="m-v-face-placeholder">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M20 8V6a2 2 0 0 0-2-2h-2M4 16v2a2 2 0 0 0 2 2h2M20 16v2a2 2 0 0 1-2 2h-2M9 10v1M15 10v1M9 15c.9 1 1.9 1.5 3 1.5s2.1-.5 3-1.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </div>
             </div>
-            <button class="m-btn m-btn--primary m-btn--full" id="m-v-unlock-btn" type="submit">解锁查看</button>
-            <p class="mv-err" id="m-v-unlock-err" hidden></p>
-          </form>
+            <p class="mv-bio-status" id="m-v-face-status">点击下方或正对前置摄像头快速刷脸解锁</p>
+            <div class="m-upd-prog" id="m-v-face-dl" hidden style="width:100%">
+              <div class="m-prog-track"><div class="m-prog-fill" id="m-v-face-dl-bar" style="width:0%"></div></div>
+              <span class="m-muted mv-center" id="m-v-face-dl-txt">首次使用正在下载离线模型（约 4.2 MB）…</span>
+            </div>
+            <button class="m-btn m-btn--primary m-btn--full" id="m-v-face-retry" type="button" hidden>重新刷脸识别</button>
+          </div>
+
+          <div class="mv-bio-panel" id="m-v-panel-fp" hidden>
+            <div class="mv-fp-badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 11v4M8.5 11.5a3.5 3.5 0 0 1 7 0v2.5c0 1.9-.6 3.5-1.5 4.8M6 12a6 6 0 0 1 12 0v1.5c0 2.5-.8 4.6-2 6.2M12 18c-.3 1-.7 1.8-1.3 2.5M4.5 9.5A8.5 8.5 0 0 1 19.5 9.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            </div>
+            <p class="mv-bio-status" id="m-v-fp-status">使用本机系统指纹快速解锁密码本</p>
+            <button class="m-btn m-btn--primary m-btn--full" id="m-v-fp-go" type="button">验证指纹解锁</button>
+          </div>
           <button class="m-btn m-btn--full mv-btn-soft" id="m-v-pull-lock" type="button">从云端拉取最新版本</button>
           <p class="m-muted mv-center" id="m-v-lock-tip"></p>
         </div>
@@ -522,6 +554,78 @@
     </div>
   </div>
 
+  <!-- 密码本：刷脸（2 张人脸）与指纹解锁管理弹层 -->
+  <div class="m-modal" id="m-vault-bio-modal" hidden>
+    <div class="m-modal-sheet mv-sheet">
+      <div class="m-modal-head">
+        <div class="mv-sheet-title">
+          <strong>人脸与指纹解锁</strong>
+          <span>仅保存在本机硬件安全区，绝不上传云端</span>
+        </div>
+        <button class="mv-close" id="m-vb-close" type="button" aria-label="关闭">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 5.5 9 9M14.5 5.5l-9 9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="m-modal-body">
+        <div class="mv-bio-section">
+          <label class="mv-switch-row">
+            <div>
+              <strong style="display:block;font-size:13.5px">指纹识别解锁</strong>
+              <span class="m-muted" id="m-vb-fp-tip">使用手机系统指纹一键解锁</span>
+            </div>
+            <input id="m-vb-fp-toggle" type="checkbox" />
+            <i class="mv-switch" aria-hidden="true"></i>
+          </label>
+        </div>
+
+        <div class="mv-bio-section">
+          <div class="m-card-head">
+            <strong style="font-size:13.8px">人脸识别（支持 2 张人脸）</strong>
+            <span class="m-muted" id="m-vb-model-tip">模型检查中…</span>
+          </div>
+          <div class="m-upd-prog" id="m-vb-dl" hidden>
+            <div class="m-prog-track"><div class="m-prog-fill" id="m-vb-dl-bar" style="width:0%"></div></div>
+            <span class="m-muted mv-center" id="m-vb-dl-txt">首次使用正在下载离线模型（约 4.2 MB）…</span>
+          </div>
+          <div class="mv-face-slots" id="m-vb-slots">
+            <div class="mv-face-slot">
+              <div class="mv-face-slot-row">
+                <span class="mv-slot-tag">人脸 1</span>
+                <input class="mv-slot-input" id="m-vb-name-slot1" type="text" maxlength="20" value="本人" placeholder="备注名称" />
+                <span class="mv-slot-state" id="m-vb-state-slot1">未录入</span>
+              </div>
+              <div class="mv-face-slot-acts">
+                <button class="m-btn m-btn--primary" type="button" data-mvb-enroll="slot1" id="m-vb-enroll-slot1">录入人脸 1</button>
+                <button class="m-btn m-btn--danger" type="button" data-mvb-del="slot1" id="m-vb-del-slot1" hidden>删除</button>
+              </div>
+            </div>
+            <div class="mv-face-slot">
+              <div class="mv-face-slot-row">
+                <span class="mv-slot-tag">人脸 2</span>
+                <input class="mv-slot-input" id="m-vb-name-slot2" type="text" maxlength="20" value="备用人脸" placeholder="备注名称" />
+                <span class="mv-slot-state" id="m-vb-state-slot2">未录入</span>
+              </div>
+              <div class="mv-face-slot-acts">
+                <button class="m-btn m-btn--primary" type="button" data-mvb-enroll="slot2" id="m-vb-enroll-slot2">录入人脸 2</button>
+                <button class="m-btn m-btn--danger" type="button" data-mvb-del="slot2" id="m-vb-del-slot2" hidden>删除</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="mv-bio-panel" id="m-vb-enroll-stage" hidden>
+            <div class="mv-face-ring is-scanning" id="m-vb-enroll-ring">
+              <video class="mv-face-video" id="m-vb-enroll-video" autoplay playsinline muted></video>
+            </div>
+            <div class="mv-face-dots" id="m-vb-enroll-dots"><i></i><i></i><i></i></div>
+            <p class="mv-bio-status" id="m-vb-enroll-status">请正对前置摄像头…</p>
+            <button class="m-btn m-btn--full" id="m-vb-enroll-cancel" type="button">取消录入</button>
+          </div>
+        </div>
+        <p class="mv-warn">录入的人脸与指纹均解锁同一本密码本；所有生物特征和授权密钥仅存本机，随时可在此关闭或删除。</p>
+      </div>
+    </div>
+  </div>
+
   <!-- 全屏大图灯箱 -->
   <div class="m-lightbox" id="m-lightbox" hidden>
     <div class="m-lightbox-bar">
@@ -532,6 +636,7 @@
   </div>
 
   <div class="m-toast" id="m-toast"></div>
+  <script src="./face-auth.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

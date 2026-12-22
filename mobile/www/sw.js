@@ -1,7 +1,7 @@
 'use strict';
 
 // 网络优先：有网时总是拿最新文件，断网才退回缓存，避免升级后页面还停在旧版本
-const CACHE_NAME = 'hidden-assistant-mobile-v2.4.2';
+const CACHE_NAME = 'hidden-assistant-mobile-v2.5.0';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

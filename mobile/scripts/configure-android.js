@@ -47,17 +47,19 @@ function configureAndroid(mobileDir = path.join(__dirname, '..')) {
     }
   }
 
-  // 2. Native AppUpdaterPlugin + MainActivity 注册
+  // 2. Native AppUpdaterPlugin + VaultBiometricPlugin + MainActivity 注册
   const javaPkgDir = path.join(mainDir, 'java', ...appId.split('.'));
   fs.mkdirSync(javaPkgDir, { recursive: true });
-  const pluginSrc = path.join(mobileDir, 'android-native', 'AppUpdaterPlugin.java');
-  if (fs.existsSync(pluginSrc)) {
-    fs.copyFileSync(pluginSrc, path.join(javaPkgDir, 'AppUpdaterPlugin.java'));
+  for (const javaName of ['AppUpdaterPlugin.java', 'VaultBiometricPlugin.java']) {
+    const src = path.join(mobileDir, 'android-native', javaName);
+    if (fs.existsSync(src)) {
+      fs.copyFileSync(src, path.join(javaPkgDir, javaName));
+    }
   }
   const mainActivityPath = path.join(javaPkgDir, 'MainActivity.java');
   fs.writeFileSync(
     mainActivityPath,
-    `package ${appId};\n\nimport android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;\n\npublic class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(AppUpdaterPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n}\n`,
+    `package ${appId};\n\nimport android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;\n\npublic class MainActivity extends BridgeActivity {\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n        registerPlugin(AppUpdaterPlugin.class);\n        registerPlugin(VaultBiometricPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n}\n`,
     'utf8'
   );
 
@@ -69,29 +71,45 @@ function configureAndroid(mobileDir = path.join(__dirname, '..')) {
     fs.copyFileSync(filePathsSrc, path.join(xmlDir, 'file_paths.xml'));
   }
 
-  // 4. AndroidManifest.xml 权限
+  // 4. AndroidManifest.xml 权限（联网、覆盖安装、摄像头人脸识别、指纹生物识别）
   const manifestPath = path.join(mainDir, 'AndroidManifest.xml');
   if (fs.existsSync(manifestPath)) {
     let xml = fs.readFileSync(manifestPath, 'utf8');
     const neededPerms = [
       'android.permission.INTERNET',
       'android.permission.REQUEST_INSTALL_PACKAGES',
+      'android.permission.CAMERA',
+      'android.permission.USE_BIOMETRIC',
+      'android.permission.USE_FINGERPRINT',
     ];
     for (const perm of neededPerms) {
       if (!xml.includes(perm)) {
         xml = xml.replace('<application', `<uses-permission android:name="${perm}" />\n    <application`);
       }
     }
+    if (!xml.includes('android.hardware.camera.front')) {
+      xml = xml.replace(
+        '<application',
+        '<uses-feature android:name="android.hardware.camera.front" android:required="false" />\n    <application'
+      );
+    }
     fs.writeFileSync(manifestPath, xml, 'utf8');
   }
 
-  // 5. build.gradle：versionCode / versionName + release 签名配置
+  // 5. build.gradle：versionCode / versionName + androidx.biometric + release 签名配置
   const gradlePath = path.join(appDir, 'build.gradle');
   let signedRelease = false;
   if (fs.existsSync(gradlePath)) {
     let gradle = fs.readFileSync(gradlePath, 'utf8');
     gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
     gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
+
+    if (!gradle.includes('androidx.biometric:biometric')) {
+      gradle = gradle.replace(
+        /(\bdependencies\s*\{)/,
+        '$1\n    implementation "androidx.biometric:biometric:1.1.0"'
+      );
+    }
 
     const keystorePath = path.join(appDir, 'release.keystore');
     const hasReleaseSigning =
