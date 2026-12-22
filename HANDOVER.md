@@ -3,6 +3,7 @@
 > 给接手的 agent 看。目标是让你在 10 分钟内能改代码、能验证、不踩已经踩过的坑。
 > 最后更新：2026-11-22 · 版本 **1.5.0**
 > 2026-12-21（2.4.0）补了内置应用：第 2 节探针表、第 3 节代码地图、第 5 节第 5 条红线、第 9 节。
+> 2026-12-22（2.4.1）密码本：第 2 节探针表加了 `probe-vault.js`（电脑端 + 手机端 + 模拟 Supabase 端到端）。
 
 ---
 
@@ -43,6 +44,7 @@ CODEBUDDY_SAFE_DELETE_ENABLED=0 npm run build:win
 | `scripts/probe-reveal.js` | 角落圆点展开的六档进度 |
 | `scripts/probe-selectball.js` | 选区球五档外观 |
 | `scripts/probe-embedded-apps.js` | 内置应用：iframe 加载与存储隔离、外链拦截、Range、导出备份、独立窗口与收回、旧主进程提示重开（截图 `_shots/embedded-*.png`，逐项结果 `_shots/embedded-probe.json`） |
+| `scripts/probe-vault.js` | 密码本：电脑端增删改查与上锁、手机端网页（`mobile/www`）登录拉取与解锁、本机模拟 Supabase 双向同步、改主密码后「以云端为准」；全程假数据，复制与打开网址只记录不真做（截图 `_shots/vault-*.png`，逐项结果 `_shots/vault-probe.json`） |
 
 跑法统一为 `node scripts/run.js scripts/<probe>.js`。
 

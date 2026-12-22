@@ -1,6 +1,6 @@
 {
   "name": "hidden-assistant-mobile",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "private": true,
   "description": "隐藏式个人助手 Android 移动版（Capacitor + PWA）",
   "dependencies": {

@@ -497,6 +497,31 @@ async function pushBundleToSupabase(token, bundle) {
 
 async function syncWithSupabase(direction = 'both', silent = false) {
   const token = await ensureToken();
+  const done = [];
+  const errors = [];
+  try {
+    const mainMsg = await syncMainSnapshot(token, direction);
+    if (mainMsg) done.push(mainMsg);
+  } catch (err) {
+    errors.push(`看板与工作台同步失败：${err.message}`);
+  }
+  // 密码本用自己的主密码加密，不依赖端到端加密口令：看板那份解不开时也要照常同步
+  try {
+    const vRes = await syncVaultWithSupabase(token, direction);
+    if (vRes.state === 'conflict') errors.push(vRes.msg);
+    else if (vRes.msg) done.push(vRes.msg);
+  } catch (err) {
+    errors.push(`密码本同步失败：${err.message}`);
+  }
+
+  if (!errors.length) cloud.lastSyncAt = new Date().toISOString();
+  const msg = done.join(' · ');
+  errors.forEach((m) => addLog('error', m));
+  if (msg) addLog('info', msg);
+  if (!silent) toast(errors[0] || msg || '同步完成');
+}
+
+async function syncMainSnapshot(token, direction) {
   const uidStr = encodeURIComponent(cloud.session.user.id);
   const rows = await sbFetch(`/rest/v1/workbench_snapshots?user_id=eq.${uidStr}&scope=eq.main&select=*`, {
     method: 'GET',
@@ -616,17 +641,7 @@ async function syncWithSupabase(direction = 'both', silent = false) {
     }
     msg = acts.length ? `已同步：${acts.join(' + ')}` : '云端与本机数据一致';
   }
-
-  try {
-    const vMsg = await syncVaultWithSupabase(token, direction);
-    if (vMsg) msg = msg ? `${msg} · ${vMsg}` : vMsg;
-  } catch (vErr) {
-    addLog('error', `密码本同步失败：${vErr.message}`);
-  }
-
-  cloud.lastSyncAt = new Date().toISOString();
-  addLog('info', msg);
-  if (!silent) toast(msg);
+  return msg;
 }
 
 /* ---------------- 渲染 ---------------- */
@@ -882,6 +897,7 @@ function renderCloud() {
         .map((l) => `<div class="m-log-row ${l.level === 'error' ? 'is-error' : ''}">${esc(l.at.slice(11, 19))} · ${esc(l.message)}</div>`)
         .join('')
     : '<p class="m-empty">暂无同步日志</p>';
+  if (activeTab === 'vault') renderMobileVault();
 }
 
 function renderAll() {
@@ -1480,15 +1496,45 @@ el.btnTheme.addEventListener('click', () => {
 /* ---------------- 手机端零知识加密密码本（saint-password-vault/v1，与桌面端互通） ---------------- */
 
 const M_VAULT_STORAGE_KEY = 'ha.mobile.vault.enc.v1';
+const M_VAULT_BACKUP_KEY = 'ha.mobile.vault.enc.v1.bak';
 const M_VAULT_SCHEMA = 'saint-password-vault/v1';
 const M_VAULT_ITER = 200000;
+const M_VAULT_IDLE_MS = 5 * 60 * 1000;
+const M_VAULT_CATS = ['工作系统', '个人账号', '邮箱', '开发工具', '服务器', '其他'];
+const M_VAULT_TONES = {
+  工作系统: 'work',
+  个人账号: 'personal',
+  邮箱: 'mail',
+  开发工具: 'dev',
+  服务器: 'server',
+  其他: 'other',
+};
+const MV_CONFLICT_MSG = '手机和云端的密码本主密码不同，已暂停自动同步，可在密码本页选择「以云端为准」';
+const MV_STRENGTH_TEXT = ['', '弱', '一般', '较强', '很强'];
 
-let mvKey = null; // CryptoKey (内存持有，上锁清空)
+const MV_ICONS = {
+  copy: '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9.5" height="9.5" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M13 7V5.3a1.8 1.8 0 0 0-1.8-1.8H5.3a1.8 1.8 0 0 0-1.8 1.8v5.9A1.8 1.8 0 0 0 5.3 13H7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
+  check: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.6 10.4 3.5 3.5 7.3-7.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  eye: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M1.9 10S4.9 4.6 10 4.6s8.1 5.4 8.1 5.4-3 5.4-8.1 5.4S1.9 10 1.9 10Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="10" cy="10" r="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
+  eyeOff: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.3 4.8A8 8 0 0 1 10 4.6c5.1 0 8.1 5.4 8.1 5.4a13.7 13.7 0 0 1-2 2.8M12.1 15.1a7.8 7.8 0 0 1-2.1.3c-5.1 0-8.1-5.4-8.1-5.4a13.9 13.9 0 0 1 3-3.5M8.2 8.2a2.5 2.5 0 0 0 3.6 3.6M3.2 3.2l13.6 13.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  star: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2.8 2.2 4.6 5 .7-3.6 3.5.9 5L10 14.2l-4.5 2.4.9-5L2.8 8.1l5-.7L10 2.8Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+  link: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11.5 3.5h5v5M16.5 3.5 9.2 10.8M14.5 11.5v3.3a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V7.2a1.7 1.7 0 0 1 1.7-1.7h3.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  key: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15.5" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m11 12.5 8.5-8.5M16.2 7.3l2.6 2.6M13.8 9.7l2 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m15.6 15.6 4.4 4.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="15.4" r="1.4" fill="currentColor"/></svg>',
+  unlock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.2-1.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="15.4" r="1.4" fill="currentColor"/></svg>',
+};
+
+let mvKey = null; // CryptoKey，只放内存，上锁即丢弃
 let mvSaltB64 = '';
 let mvIter = M_VAULT_ITER;
 let mvEntries = null;
 let mvEditingId = null;
 let mvLockTimer = null;
+let mvSyncTimer = null;
+let mvFilterCat = 'ALL';
+let mvBusy = '';
+let mvConflict = false;
 const mvRevealed = new Set();
 
 function isValidVaultEnv(obj) {
@@ -1518,6 +1564,14 @@ function readLocalVaultEnv() {
 
 function writeLocalVaultEnv(env) {
   localStorage.setItem(M_VAULT_STORAGE_KEY, JSON.stringify(env));
+}
+
+function isVaultEnvEmpty(env) {
+  return !env || (Number(env.entryCount) || 0) === 0;
+}
+
+function sameVaultCipher(a, b) {
+  return Boolean(a && b && a.data === b.data && a.tag === b.tag);
 }
 
 async function deriveVaultKey(passphrase, saltBytes, iter) {
@@ -1575,12 +1629,181 @@ async function decryptVaultWithKey(key, env) {
   return JSON.parse(new TextDecoder().decode(plainBuf));
 }
 
+function mvLoggedIn() {
+  return Boolean(cloud.session && cloud.session.accessToken && cloud.session.user && cloud.session.user.id);
+}
+
+async function mvFetchRemoteVaultEnv(token) {
+  const userId = encodeURIComponent(cloud.session.user.id);
+  const rows = await sbFetch(`/rest/v1/workbench_snapshots?user_id=eq.${userId}&scope=eq.vault&select=*`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const row = Array.isArray(rows) && rows.length ? rows[0] : null;
+  return row && isValidVaultEnv(row.payload) ? row.payload : null;
+}
+
+// 用云端密文替换本机密文；本机原有账号先留一份加密备份
+async function adoptRemoteVaultEnv(env) {
+  const current = readLocalVaultEnv();
+  if (current && !isVaultEnvEmpty(current) && !sameVaultCipher(current, env)) {
+    try {
+      localStorage.setItem(M_VAULT_BACKUP_KEY, JSON.stringify({ savedAt: new Date().toISOString(), envelope: current }));
+    } catch (_) {}
+  }
+  writeLocalVaultEnv(env);
+  if (mvKey && env.salt === mvSaltB64 && (Number(env.iter) || M_VAULT_ITER) === mvIter) {
+    try {
+      const plain = await decryptVaultWithKey(mvKey, env);
+      mvEntries = Array.isArray(plain && plain.entries) ? plain.entries : [];
+      return 'kept';
+    } catch (_) {}
+  }
+  lockMobileVault(mvKey ? '云端有新版本，请重新解锁' : '');
+  return 'locked';
+}
+
+async function mvReconcileVault(token, direction, localEnv, remoteEnv, opts) {
+  const push = async () => {
+    await sbFetch('/rest/v1/workbench_snapshots?on_conflict=user_id,scope', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify({
+        user_id: cloud.session.user.id,
+        scope: 'vault',
+        payload: localEnv,
+        content_hash: await sha256Hex(`${localEnv.data}|${localEnv.tag}`),
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    return { state: 'pushed', msg: '密码本：已上传密文' };
+  };
+  const pull = async () => {
+    // 请求途中本机刚保存过，就不拿旧判断去覆盖，留给下一轮
+    const now = readLocalVaultEnv();
+    if (localEnv ? !sameVaultCipher(now, localEnv) : Boolean(now)) return { state: 'skip', msg: '' };
+    const how = await adoptRemoteVaultEnv(remoteEnv);
+    return {
+      state: 'pulled',
+      kept: how === 'kept',
+      foreign: !localEnv || localEnv.salt !== remoteEnv.salt,
+      msg: '密码本：已拉取云端密文',
+    };
+  };
+
+  const localEmpty = isVaultEnvEmpty(localEnv);
+  const remoteEmpty = isVaultEnvEmpty(remoteEnv);
+  const foreign = Boolean(localEnv && remoteEnv && localEnv.salt !== remoteEnv.salt);
+
+  if (direction === 'pull') {
+    if (!remoteEnv) return { state: 'none', msg: '' };
+    if (sameVaultCipher(localEnv, remoteEnv)) return { state: 'same', msg: '' };
+    if (remoteEmpty && !localEmpty) return { state: 'protected', msg: '云端密码本是空的，已保护手机上的账号不被覆盖' };
+    if (foreign && !localEmpty) {
+      if (typeof opts.confirmForeign !== 'function') return { state: 'conflict', msg: MV_CONFLICT_MSG };
+      if (!(await opts.confirmForeign(localEnv, remoteEnv))) return { state: 'cancelled', msg: '' };
+    }
+    return pull();
+  }
+
+  if (direction === 'push') {
+    if (!localEnv) return { state: 'none', msg: '' };
+    if (sameVaultCipher(localEnv, remoteEnv)) return { state: 'same', msg: '' };
+    if (localEmpty && !remoteEmpty) return { state: 'protected', msg: '密码本：手机上是空的，没有上传，避免覆盖云端已有账号' };
+    if (foreign && !remoteEmpty) return { state: 'conflict', msg: MV_CONFLICT_MSG };
+    return push();
+  }
+
+  if (!localEnv && !remoteEnv) return { state: 'none', msg: '' };
+  if (!localEnv) return pull();
+  if (!remoteEnv) return localEmpty ? { state: 'none', msg: '' } : push();
+  if (sameVaultCipher(localEnv, remoteEnv)) return { state: 'same', msg: '' };
+  if (localEmpty && !remoteEmpty) return pull();
+  if (!localEmpty && remoteEmpty) return push();
+  if (foreign) return localEmpty ? pull() : { state: 'conflict', msg: MV_CONFLICT_MSG };
+  const lt = Date.parse(localEnv.updatedAt || '') || 0;
+  const rt = Date.parse(remoteEnv.updatedAt || '') || 0;
+  if (rt > lt) return pull();
+  if (lt > rt) return push();
+  return { state: 'same', msg: '' };
+}
+
+// 返回 { state, msg }：state 为 skip / none / same / pulled / pushed / protected / cancelled / conflict
+async function syncVaultWithSupabase(token, direction, opts = {}) {
+  if (!token || !mvLoggedIn()) return { state: 'skip', msg: '' };
+  const remoteEnv = await mvFetchRemoteVaultEnv(token);
+  const res = await mvReconcileVault(token, direction, readLocalVaultEnv(), remoteEnv, opts);
+  if (res.state !== 'skip' && res.state !== 'cancelled') mvConflict = res.state === 'conflict';
+  if (activeTab === 'vault') renderMobileVault();
+  return res;
+}
+
+async function pullMobileVault() {
+  if (mvBusy) return;
+  if (!mvLoggedIn()) {
+    toast('先在「云同步」登录和电脑端相同的账号');
+    switchTab('cloud');
+    return;
+  }
+  mvBusy = 'pull';
+  renderMobileVault();
+  try {
+    const token = await ensureToken();
+    const res = await syncVaultWithSupabase(token, 'pull', {
+      confirmForeign: (localEnv) =>
+        window.confirm(
+          `云端这本密码本的主密码和手机上的不同。\n\n拉取后，手机上这本（${Number(localEnv.entryCount) || 0} 个账号）会被云端版本替换，之后用电脑端的主密码解锁。\n\n确定拉取吗？`
+        ),
+    });
+    let tip = res.msg || '同步完成';
+    if (res.state === 'pulled') {
+      if (res.kept) tip = '已同步云端最新账号';
+      else if (res.foreign) tip = '已拉取云端密码本，用电脑端的主密码解锁';
+      else tip = '已拉取云端最新版本，输入主密码解锁';
+      addLog('info', '密码本：已从云端拉取');
+    } else if (res.state === 'same') {
+      tip = '已是最新，和云端一致';
+    } else if (res.state === 'none') {
+      tip = '云端还没有密码本：在电脑端「云同步」登录同一账号，点一次「立即同步」';
+    } else if (res.state === 'cancelled') {
+      tip = '已取消，手机上的密码本保持不变';
+    } else if (res.state === 'skip') {
+      tip = '手机上刚有改动，请稍后再试';
+    }
+    toast(tip);
+  } catch (err) {
+    addLog('error', `密码本拉取失败：${err.message}`);
+    toast(`拉取失败：${err.message}`);
+  } finally {
+    mvBusy = '';
+    renderMobileVault();
+  }
+}
+
+function scheduleMobileVaultSync(delay = 2000) {
+  if (cloud.mode !== 'online' || !mvLoggedIn()) return;
+  if (mvSyncTimer) clearTimeout(mvSyncTimer);
+  mvSyncTimer = setTimeout(async () => {
+    mvSyncTimer = null;
+    try {
+      const res = await syncVaultWithSupabase(await ensureToken(), 'both');
+      if (res.state === 'conflict') addLog('error', res.msg);
+      else if (res.msg) addLog('info', res.msg);
+    } catch (err) {
+      addLog('error', `密码本同步失败：${err.message}`);
+    }
+  }, delay);
+}
+
 function scheduleMobileVaultLock() {
   if (mvLockTimer) clearTimeout(mvLockTimer);
+  mvLockTimer = null;
   if (!mvKey) return;
-  mvLockTimer = setTimeout(() => {
-    lockMobileVault('空闲超时已自动上锁');
-  }, 5 * 60 * 1000);
+  mvLockTimer = setTimeout(() => lockMobileVault('5 分钟没有操作，已自动上锁'), M_VAULT_IDLE_MS);
 }
 
 function lockMobileVault(toastMsg = '') {
@@ -1591,366 +1814,640 @@ function lockMobileVault(toastMsg = '') {
   const had = Boolean(mvKey);
   mvKey = null;
   mvSaltB64 = '';
+  mvIter = M_VAULT_ITER;
   mvEntries = null;
-  mvEditingId = null;
+  mvFilterCat = 'ALL';
   mvRevealed.clear();
-  const modal = $('#m-vault-modal');
-  if (modal) modal.hidden = true;
-  const uPwd = $('#m-v-unlock-pwd');
-  if (uPwd) uPwd.value = '';
+  closeMobileVaultEditor();
+  ['#m-v-unlock-pwd', '#m-v-search'].forEach((sel) => {
+    const input = $(sel);
+    if (input) input.value = '';
+  });
   renderMobileVault();
   if (had && toastMsg) toast(toastMsg);
 }
 
-async function syncVaultWithSupabase(token, direction) {
-  const uid = cloud.user && cloud.user.id;
-  if (!uid || !token) return '';
-  const localEnv = readLocalVaultEnv();
-  const rows = await sbFetch(`/rest/v1/workbench_snapshots?user_id=eq.${encodeURIComponent(uid)}&scope=eq.vault&select=*`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  const remoteRow = Array.isArray(rows) && rows.length ? rows[0] : null;
-  const remoteEnv = remoteRow && isValidVaultEnv(remoteRow.payload) ? remoteRow.payload : null;
-
-  const pushEnv = async (env) => {
-    const hash = await sha256Hex(`${env.data}|${env.tag}`);
-    await sbFetch('/rest/v1/workbench_snapshots?on_conflict=user_id,scope', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Prefer: 'resolution=merge-duplicates,return=minimal',
-      },
-      body: JSON.stringify({
-        user_id: uid,
-        scope: 'vault',
-        payload: env,
-        content_hash: hash,
-        updated_at: new Date().toISOString(),
-      }),
-    });
-  };
-
-  const isVaultEmpty = (env) => !env || (Number(env.entryCount) || 0) === 0;
-
-  if (direction === 'pull') {
-    if (!remoteEnv) return '';
-    if (localEnv && localEnv.data === remoteEnv.data && localEnv.tag === remoteEnv.tag) {
-      return '';
-    }
-    if (isVaultEmpty(remoteEnv) && !isVaultEmpty(localEnv)) {
-      return '云端密码本为空，已保护本地账号不被覆盖';
-    }
-    writeLocalVaultEnv(remoteEnv);
-    lockMobileVault('已拉取云端新密文，请重新解锁');
-    return '拉取密码本密文';
-  }
-  if (direction === 'push') {
-    if (!localEnv) {
-      if (remoteEnv && !isVaultEmpty(remoteEnv)) {
-        throw new Error('本地暂无密码本，已阻止空数据覆盖云端密文；请先点「拉取」');
-      }
-      return '';
-    }
-    if (isVaultEmpty(localEnv) && !isVaultEmpty(remoteEnv)) {
-      throw new Error('本地密码本为空，已阻止空数据覆盖云端已有账号；请先点「拉取」');
-    }
-    await pushEnv(localEnv);
-    return '上传密码本密文';
-  }
-  if (!localEnv && !remoteEnv) return '';
-  if (!localEnv && remoteEnv) {
-    writeLocalVaultEnv(remoteEnv);
-    renderMobileVault();
-    return '拉取密码本密文';
-  }
-  if (localEnv && !remoteEnv) {
-    if (isVaultEmpty(localEnv)) return '';
-    await pushEnv(localEnv);
-    return '上传密码本密文';
-  }
-  if (localEnv.data === remoteEnv.data && localEnv.tag === remoteEnv.tag) return '';
-  if (isVaultEmpty(localEnv) && !isVaultEmpty(remoteEnv)) {
-    writeLocalVaultEnv(remoteEnv);
-    lockMobileVault('已更新云端新密文，请重新解锁');
-    return '拉取密码本密文';
-  }
-  if (!isVaultEmpty(localEnv) && isVaultEmpty(remoteEnv)) {
-    await pushEnv(localEnv);
-    return '上传密码本密文';
-  }
-  const lt = Date.parse(localEnv.updatedAt || '') || 0;
-  const rt = Date.parse(remoteEnv.updatedAt || '') || 0;
-  if (rt > lt) {
-    writeLocalVaultEnv(remoteEnv);
-    lockMobileVault('已更新云端新密文，请重新解锁');
-    return '更新密码本密文';
-  }
-  await pushEnv(localEnv);
-  return '上传密码本密文';
+function mvRandomInt(max) {
+  const limit = Math.floor(0x100000000 / max) * max;
+  const buf = new Uint32Array(1);
+  do {
+    window.crypto.getRandomValues(buf);
+  } while (buf[0] >= limit);
+  return buf[0] % max;
 }
 
+// 字符池与电脑端 generatePassword 一致：去掉 l/I/O/0/1 这类易混字符，四类字符至少各一个
 function genMobilePassword(len = 16) {
-  const chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*_-+=';
-  const arr = window.crypto.getRandomValues(new Uint8Array(len));
-  return Array.from(arr, (b) => chars[b % chars.length]).join('');
+  const pools = ['abcdefghijkmnopqrstuvwxyz', 'ABCDEFGHJKLMNPQRSTUVWXYZ', '23456789', '!@#$%^&*_-+=?'];
+  const all = pools.join('');
+  const chars = pools.map((p) => p[mvRandomInt(p.length)]);
+  while (chars.length < len) chars.push(all[mvRandomInt(all.length)]);
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = mvRandomInt(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
+
+function mvNewId() {
+  const rnd = window.crypto.getRandomValues(new Uint8Array(4));
+  return `pw_${Date.now().toString(36)}_${Array.from(rnd, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+function mvStrength(pwd) {
+  const s = String(pwd || '');
+  if (!s) return 0;
+  if (s.length < 8) return 1;
+  const kinds = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((re) => re.test(s)).length;
+  const score = kinds + (s.length >= 12 ? 1 : 0) + (s.length >= 16 ? 1 : 0);
+  if (score >= 5) return 4;
+  if (score >= 4) return 3;
+  if (score >= 3) return 2;
+  return 1;
+}
+
+function renderMvStrength(sel, pwd) {
+  const box = $(sel);
+  if (!box) return;
+  const level = mvStrength(pwd);
+  box.dataset.level = String(level);
+  const label = box.querySelector('span');
+  if (label) label.textContent = MV_STRENGTH_TEXT[level];
+}
+
+async function mvCopyText(text) {
+  const val = String(text || '');
+  if (!val) return false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(val);
+      return true;
+    }
+  } catch (_) {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = val;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, val.length);
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch (_) {
+    return false;
+  }
+}
+
+function mvSetPeek(input, show) {
+  if (!input) return;
+  input.type = show ? 'text' : 'password';
+  const btn = document.querySelector(`[data-mv-peek="${input.id}"]`);
+  if (!btn) return;
+  btn.innerHTML = show ? MV_ICONS.eyeOff : MV_ICONS.eye;
+  btn.classList.toggle('is-on', show);
+  btn.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+}
+
+function mvFmtTime(iso) {
+  const d = new Date(iso || '');
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  const year = d.getFullYear() === new Date().getFullYear() ? '' : `${d.getFullYear()}-`;
+  return `${year}${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function mvInitial(title) {
+  const ch = Array.from(String(title || '').trim())[0] || '#';
+  return /[a-z]/i.test(ch) ? ch.toUpperCase() : ch;
+}
+
+// 只打开网页地址；没写协议的按 https 补全，其它协议一律不打开
+function mvNormUrl(url) {
+  const s = String(url || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^(javascript|data|vbscript|file|blob|about|mailto|tel):/i.test(s)) return '';
+  return `https://${s}`;
+}
+
+function mvHostOf(url) {
+  const full = mvNormUrl(url);
+  if (!full) return '';
+  try {
+    return new URL(full).host.replace(/^www\./i, '');
+  } catch (_) {
+    return '';
+  }
+}
+
+function mvCatOf(item) {
+  return M_VAULT_CATS.includes(item && item.category) ? item.category : '其他';
 }
 
 function renderMobileVault() {
   const setupEl = $('#m-v-setup');
   const lockEl = $('#m-v-lock');
   const unlockedEl = $('#m-v-unlocked');
-  const newBtn = $('#m-v-btn-new');
   if (!setupEl || !lockEl || !unlockedEl) return;
 
   const env = readLocalVaultEnv();
-  const initialized = Boolean(env);
   const unlocked = Boolean(mvKey && Array.isArray(mvEntries));
+  const loggedIn = mvLoggedIn();
+  const state = unlocked ? 'unlocked' : env ? 'locked' : 'setup';
 
-  setupEl.hidden = initialized;
-  lockEl.hidden = !initialized || unlocked;
-  unlockedEl.hidden = !unlocked;
-  if (newBtn) newBtn.hidden = !unlocked;
+  setupEl.hidden = state !== 'setup';
+  lockEl.hidden = state !== 'locked';
+  unlockedEl.hidden = state !== 'unlocked';
+  $('#m-v-hero').classList.toggle('is-unlocked', unlocked);
+  $('#m-v-btn-lock').hidden = !unlocked;
+  $('#m-v-btn-new').hidden = !unlocked;
+  $('#m-v-hero-icon').innerHTML = unlocked ? MV_ICONS.unlock : MV_ICONS.lock;
 
-  if (initialized && !unlocked) {
-    const meta = $('#m-v-lock-meta');
-    if (meta) {
-      const upd = env.updatedAt ? env.updatedAt.replace('T', ' ').slice(0, 16) : '—';
-      meta.textContent = `本地已存 ${env.entryCount || 0} 条加密账号（更新于 ${upd}）`;
-    }
+  const count = unlocked ? mvEntries.length : env ? Number(env.entryCount) || 0 : 0;
+  const chips = [];
+  if (state === 'setup') chips.push('<span class="mv-chip is-warn"><i></i>本机还没有密码本</span>');
+  else chips.push(unlocked ? '<span class="mv-chip is-ok"><i></i>已解锁</span>' : '<span class="mv-chip is-warn"><i></i>已锁定</span>');
+  if (env) chips.push(`<span class="mv-chip"><i></i>${count} 个账号</span>`);
+  chips.push(loggedIn ? '<span class="mv-chip is-ok"><i></i>云同步已登录</span>' : '<span class="mv-chip is-warn"><i></i>云同步未登录</span>');
+  $('#m-v-status').innerHTML = chips.join('');
+
+  const alertEl = $('#m-v-alert');
+  if (alertEl) {
+    alertEl.hidden = !(mvConflict && loggedIn && env);
+    const alertBtn = $('#m-v-alert-btn');
+    alertBtn.disabled = mvBusy === 'pull';
+    alertBtn.textContent = mvBusy === 'pull' ? '正在拉取…' : '以云端为准';
+  }
+
+  if (state === 'setup') {
+    const pullBtn = $('#m-v-pull-init');
+    $('#m-v-cloud-tip').textContent = loggedIn
+      ? `已登录 ${cloud.session.user.email || '云同步账号'}。拉取后用电脑端的主密码解锁，之后两边自动同步。`
+      : '先在「云同步」登录和电脑端同一个账号，再回来拉取，用电脑端的主密码解锁。';
+    pullBtn.hidden = !loggedIn;
+    pullBtn.disabled = mvBusy === 'pull';
+    pullBtn.textContent = mvBusy === 'pull' ? '正在拉取…' : '从云端拉取密码本';
+    $('#m-v-go-cloud').hidden = loggedIn;
+    const createBtn = $('#m-v-setup-form button[type="submit"]');
+    createBtn.disabled = mvBusy === 'setup';
+    createBtn.textContent = mvBusy === 'setup' ? '正在创建…' : '创建并解锁';
     return;
   }
 
-  if (!unlocked) return;
+  if (state === 'locked') {
+    const upd = mvFmtTime(env.updatedAt);
+    $('#m-v-lock-meta').textContent = `本机 ${count} 个加密账号${upd ? ` · 更新于 ${upd}` : ''}`;
+    const unlockBtn = $('#m-v-unlock-btn');
+    unlockBtn.disabled = mvBusy === 'unlock';
+    unlockBtn.textContent = mvBusy === 'unlock' ? '正在解密…' : '解锁查看';
+    const pullBtn = $('#m-v-pull-lock');
+    pullBtn.hidden = !loggedIn;
+    pullBtn.disabled = mvBusy === 'pull';
+    pullBtn.textContent = mvBusy === 'pull' ? '正在拉取…' : '从云端拉取最新版本';
+    $('#m-v-lock-tip').textContent = loggedIn
+      ? '主密码只在本机用来解密，不保存、不上传'
+      : '登录「云同步」后可与电脑端互通';
+    return;
+  }
+
+  renderMobileVaultList();
+}
+
+function mvItemHtml(item) {
+  const id = esc(item.id);
+  const cat = mvCatOf(item);
+  const host = mvHostOf(item.url);
+  const openUrl = mvNormUrl(item.url);
+  const upd = mvFmtTime(item.updatedAt);
+  const rev = mvRevealed.has(item.id);
+  const empty = '<span class="mv-field-val is-empty">未填写</span>';
+  const userVal = item.username ? `<span class="mv-field-val">${esc(item.username)}</span>` : empty;
+  let pwdVal = empty;
+  if (item.password) {
+    pwdVal = rev
+      ? `<span class="mv-field-val">${esc(item.password)}</span>`
+      : '<span class="mv-field-val is-masked">••••••••</span>';
+  }
+  return `<article class="mv-item" data-tone="${M_VAULT_TONES[cat]}">
+    <div class="mv-item-head">
+      <span class="mv-avatar" aria-hidden="true">${esc(mvInitial(item.title))}</span>
+      <div class="mv-item-title">
+        <strong>${esc(item.title || '未命名账号')}</strong>
+        <span>${esc(host || (upd ? `更新于 ${upd}` : cat))}</span>
+      </div>
+      <button class="mv-star${item.favorite ? ' is-on' : ''}" type="button" data-mv-fav="${id}" aria-label="${item.favorite ? '取消星标' : '设为星标'}">${MV_ICONS.star}</button>
+    </div>
+    <div class="mv-fields">
+      <div class="mv-field">
+        <span class="mv-field-lbl">账号</span>
+        ${userVal}
+        ${item.username ? `<button class="mv-icon-btn" type="button" data-mv-copy-user="${id}" aria-label="复制账号">${MV_ICONS.copy}</button>` : ''}
+      </div>
+      <div class="mv-field">
+        <span class="mv-field-lbl">密码</span>
+        ${pwdVal}
+        ${item.password ? `<button class="mv-icon-btn" type="button" data-mv-eye="${id}" aria-label="${rev ? '隐藏密码' : '显示密码'}">${rev ? MV_ICONS.eyeOff : MV_ICONS.eye}</button>
+        <button class="mv-icon-btn" type="button" data-mv-copy-pwd="${id}" aria-label="复制密码">${MV_ICONS.copy}</button>` : ''}
+      </div>
+    </div>
+    ${item.note ? `<p class="mv-note">${esc(item.note)}</p>` : ''}
+    <div class="mv-item-foot">
+      <span class="mv-tag">${esc(cat)}</span>
+      ${openUrl ? `<button class="mv-link" type="button" data-open-url="${esc(openUrl)}">${MV_ICONS.link}<span>打开网址</span></button>` : ''}
+      <span class="mv-spacer"></span>
+      <button class="mv-text-btn" type="button" data-mv-edit="${id}">编辑</button>
+      <button class="mv-text-btn mv-text-btn--danger" type="button" data-mv-del="${id}">删除</button>
+    </div>
+  </article>`;
+}
+
+function renderMobileVaultList() {
+  const listEl = $('#m-v-list');
+  const catsEl = $('#m-v-cats');
   const searchEl = $('#m-v-search');
-  const q = searchEl ? searchEl.value.trim().toLowerCase() : '';
+  const countEl = $('#m-v-count');
+  if (!listEl || !Array.isArray(mvEntries)) return;
+
+  const total = mvEntries.length;
+  const counts = {};
+  let favCount = 0;
+  mvEntries.forEach((item) => {
+    const cat = mvCatOf(item);
+    counts[cat] = (counts[cat] || 0) + 1;
+    if (item.favorite) favCount += 1;
+  });
+  if ((mvFilterCat === 'FAV' && !favCount) || (mvFilterCat !== 'ALL' && mvFilterCat !== 'FAV' && !counts[mvFilterCat])) {
+    mvFilterCat = 'ALL';
+  }
+  const chips = [['ALL', '全部', total]];
+  if (favCount) chips.push(['FAV', '★ 星标', favCount]);
+  M_VAULT_CATS.forEach((cat) => {
+    if (counts[cat]) chips.push([cat, cat, counts[cat]]);
+  });
+  catsEl.hidden = total === 0;
+  catsEl.innerHTML = chips
+    .map(([key, label, n]) => `<button class="mv-cat${mvFilterCat === key ? ' is-on' : ''}" type="button" data-mv-cat="${esc(key)}">${esc(label)}<em>${n}</em></button>`)
+    .join('');
+  searchEl.closest('.mv-search').hidden = total === 0;
+  countEl.textContent = total ? `共 ${total} 个账号 · 切到后台或 5 分钟不操作自动上锁` : '';
+
+  if (!total) {
+    listEl.innerHTML = `<div class="mv-empty">
+      <span class="mv-empty-icon">${MV_ICONS.key}</span>
+      <strong>还没有保存账号</strong>
+      <p>点「新增」把常用账号加密存进来；电脑端加的账号同步后也会出现在这里。</p>
+      <button class="m-btn m-btn--primary" type="button" data-mv-new>新增第一个账号</button>
+    </div>`;
+    return;
+  }
+
+  const q = searchEl.value.trim().toLowerCase();
   const list = mvEntries
     .filter((item) => {
+      if (mvFilterCat === 'FAV' && !item.favorite) return false;
+      if (mvFilterCat !== 'ALL' && mvFilterCat !== 'FAV' && mvCatOf(item) !== mvFilterCat) return false;
       if (!q) return true;
       return `${item.title || ''} ${item.url || ''} ${item.username || ''} ${item.note || ''} ${item.category || ''}`.toLowerCase().includes(q);
     })
-    .sort((a, b) => (Boolean(a.favorite) !== Boolean(b.favorite) ? (a.favorite ? -1 : 1) : String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))));
+    .sort((a, b) =>
+      Boolean(a.favorite) !== Boolean(b.favorite)
+        ? (a.favorite ? -1 : 1)
+        : String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+    );
 
-  const cntEl = $('#m-v-count');
-  if (cntEl) cntEl.textContent = `共 ${mvEntries.length} 条账号 · 切后台或 5 分钟自动上锁`;
-  const listEl = $('#m-v-list');
-  if (!listEl) return;
   if (!list.length) {
-    listEl.innerHTML = '<p class="m-empty">暂无匹配记录，点右上角「新增」添加</p>';
+    listEl.innerHTML = `<div class="mv-empty">
+      <span class="mv-empty-icon">${MV_ICONS.search}</span>
+      <strong>没有找到匹配的账号</strong>
+      <p>换个关键词，或切回「全部」看看。</p>
+    </div>`;
     return;
   }
-  listEl.innerHTML = list
-    .map((item) => {
-      const rev = mvRevealed.has(item.id);
-      const pwdTxt = item.password ? (rev ? item.password : '••••••••••') : '（未填）';
-      return `<div class="m-card m-vault-card">
-        <div class="m-card-head">
-          <strong>${item.favorite ? '★ ' : ''}${esc(item.title)}</strong>
-          <span class="m-badge">${esc(item.category || '其他')}</span>
-        </div>
-        <div class="m-vault-row">
-          <span>账号</span>
-          <span class="m-vault-mono">${esc(item.username || '—')}</span>
-          ${item.username ? `<button class="m-btn" type="button" data-mv-copy-user="${esc(item.id)}">复制</button>` : ''}
-        </div>
-        <div class="m-vault-row">
-          <span>密码</span>
-          <span class="m-vault-mono">${esc(pwdTxt)}</span>
-          ${item.password ? `<button class="m-btn" type="button" data-mv-eye="${esc(item.id)}">${rev ? '隐藏' : '查看'}</button>` : ''}
-          ${item.password ? `<button class="m-btn" type="button" data-mv-copy-pwd="${esc(item.id)}">复制</button>` : ''}
-        </div>
-        ${item.note ? `<div class="m-muted">${esc(item.note)}</div>` : ''}
-        <div class="m-vault-actions">
-          <button class="m-btn" type="button" data-mv-edit="${esc(item.id)}">编辑</button>
-          <button class="m-btn" type="button" data-mv-del="${esc(item.id)}">删除</button>
-        </div>
-      </div>`;
-    })
-    .join('');
+  listEl.innerHTML = list.map(mvItemHtml).join('');
+}
+
+function openMobileVaultEditor(item = null) {
+  if (!mvKey || !Array.isArray(mvEntries)) {
+    toast('密码本已上锁，请先解锁');
+    return;
+  }
+  mvEditingId = item ? item.id : null;
+  let cat = '工作系统';
+  if (item) cat = mvCatOf(item);
+  else if (M_VAULT_CATS.includes(mvFilterCat)) cat = mvFilterCat;
+  $('#m-ve-head').textContent = item ? '编辑账号' : '新增账号';
+  $('#m-ve-title').value = item ? item.title || '' : '';
+  $$('input[name="m-ve-cat"]').forEach((radio) => {
+    radio.checked = radio.value === cat;
+  });
+  $('#m-ve-url').value = item ? item.url || '' : '';
+  $('#m-ve-user').value = item ? item.username || '' : '';
+  $('#m-ve-pwd').value = item ? item.password || '' : '';
+  mvSetPeek($('#m-ve-pwd'), false);
+  renderMvStrength('#m-ve-strength', $('#m-ve-pwd').value);
+  $('#m-ve-note').value = item ? item.note || '' : '';
+  $('#m-ve-fav').checked = item ? Boolean(item.favorite) : mvFilterCat === 'FAV';
+  $('#m-vault-modal').hidden = false;
+}
+
+function closeMobileVaultEditor() {
+  const modal = $('#m-vault-modal');
+  if (modal) modal.hidden = true;
+  mvEditingId = null;
+  const form = $('#m-ve-form');
+  if (form) form.reset();
+  mvSetPeek($('#m-ve-pwd'), false);
+  renderMvStrength('#m-ve-strength', '');
+}
+
+// 先加密写盘，成功后才更新内存里的明文列表
+async function persistMobileVault(nextEntries) {
+  const key = mvKey;
+  if (!key) throw new Error('密码本已上锁');
+  const env = await encryptVaultWithKey(key, mvSaltB64, mvIter, nextEntries);
+  writeLocalVaultEnv(env);
+  if (mvKey === key) {
+    mvEntries = nextEntries;
+    scheduleMobileVaultLock();
+  }
+  renderMobileVault();
+  scheduleMobileVaultSync();
 }
 
 function initMobileVault() {
-  const setupForm = $('#m-v-setup-form');
-  if (setupForm) {
-    setupForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const p1 = $('#m-v-setup-pwd').value;
-      const p2 = $('#m-v-setup-pwd2').value;
-      if (p1.length < 6) return toast('主密码至少 6 位');
-      if (p1 !== p2) return toast('两次密码不一致');
-      try {
-        const saltBytes = window.crypto.getRandomValues(new Uint8Array(16));
-        const saltB64 = bufToB64(saltBytes);
-        const key = await deriveVaultKey(p1, saltBytes, M_VAULT_ITER);
-        const env = await encryptVaultWithKey(key, saltB64, M_VAULT_ITER, []);
-        writeLocalVaultEnv(env);
-        mvKey = key;
-        mvSaltB64 = saltB64;
-        mvIter = M_VAULT_ITER;
-        mvEntries = [];
-        $('#m-v-setup-pwd').value = '';
-        $('#m-v-setup-pwd2').value = '';
-        scheduleMobileVaultLock();
-        renderMobileVault();
-        toast('密码本已创建');
-      } catch (err) {
-        toast(`创建失败：${err.message}`);
-      }
-    });
-  }
-
-  const unlockForm = $('#m-v-unlock-form');
-  if (unlockForm) {
-    unlockForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const pwd = $('#m-v-unlock-pwd').value;
-      const env = readLocalVaultEnv();
-      if (!env || !pwd) return;
-      try {
-        const iter = Number(env.iter) || M_VAULT_ITER;
-        const key = await deriveVaultKey(pwd, b64ToBuf(env.salt), iter);
-        const plain = await decryptVaultWithKey(key, env);
-        mvKey = key;
-        mvSaltB64 = env.salt;
-        mvIter = iter;
-        mvEntries = Array.isArray(plain && plain.entries) ? plain.entries : [];
-        $('#m-v-unlock-pwd').value = '';
-        scheduleMobileVaultLock();
-        renderMobileVault();
-        toast('已解锁');
-      } catch (_) {
-        toast('主密码不正确');
-      }
-    });
-  }
-
-  const pullBtnClick = () => syncWithSupabase('pull').catch((err) => toast(err.message));
-  if ($('#m-v-pull-init')) $('#m-v-pull-init').addEventListener('click', pullBtnClick);
-  if ($('#m-v-pull-lock')) $('#m-v-pull-lock').addEventListener('click', pullBtnClick);
-  if ($('#m-v-btn-lock')) $('#m-v-btn-lock').addEventListener('click', () => lockMobileVault('已上锁'));
-  if ($('#m-v-search')) $('#m-v-search').addEventListener('input', renderMobileVault);
-
-  const openModal = (item = null) => {
-    mvEditingId = item ? item.id : null;
-    $('#m-ve-head').textContent = item ? '编辑账号' : '新增账号';
-    $('#m-ve-title').value = item ? (item.title || '') : '';
-    $('#m-ve-cat').value = item ? (item.category || '工作系统') : '工作系统';
-    $('#m-ve-url').value = item ? (item.url || '') : '';
-    $('#m-ve-user').value = item ? (item.username || '') : '';
-    $('#m-ve-pwd').value = item ? (item.password || '') : '';
-    $('#m-ve-note').value = item ? (item.note || '') : '';
-    $('#m-ve-fav').checked = Boolean(item && item.favorite);
-    $('#m-vault-modal').hidden = false;
-  };
-  if ($('#m-v-btn-new')) $('#m-v-btn-new').addEventListener('click', () => openModal(null));
-  if ($('#m-ve-close')) $('#m-ve-close').addEventListener('click', () => { $('#m-vault-modal').hidden = true; });
-  if ($('#m-ve-gen')) $('#m-ve-gen').addEventListener('click', () => {
-    $('#m-ve-pwd').value = genMobilePassword(16);
-    $('#m-ve-pwd').type = 'text';
+  $$('[data-mv-peek]').forEach((btn) => {
+    btn.innerHTML = MV_ICONS.eye;
+  });
+  document.addEventListener('click', (e) => {
+    const peek = e.target.closest('[data-mv-peek]');
+    if (!peek) return;
+    const input = document.getElementById(peek.dataset.mvPeek);
+    if (input) mvSetPeek(input, input.type === 'password');
   });
 
-  if ($('#m-ve-form')) {
-    $('#m-ve-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (!mvKey || !Array.isArray(mvEntries)) return toast('请先解锁密码本');
-      const now = new Date().toISOString();
-      const idx = mvEditingId ? mvEntries.findIndex((x) => x.id === mvEditingId) : -1;
-      const entry = {
-        id: mvEditingId || `pw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-        title: $('#m-ve-title').value.trim(),
-        category: $('#m-ve-cat').value || '其他',
-        url: $('#m-ve-url').value.trim(),
-        username: $('#m-ve-user').value.trim(),
-        password: $('#m-ve-pwd').value,
-        note: $('#m-ve-note').value.trim(),
-        favorite: Boolean($('#m-ve-fav').checked),
-        createdAt: idx >= 0 ? (mvEntries[idx].createdAt || now) : now,
-        updatedAt: now,
-      };
-      if (idx >= 0) mvEntries[idx] = entry;
-      else mvEntries.unshift(entry);
-      const env = await encryptVaultWithKey(mvKey, mvSaltB64, mvIter, mvEntries);
-      writeLocalVaultEnv(env);
-      $('#m-vault-modal').hidden = true;
-      scheduleMobileVaultLock();
-      renderMobileVault();
-      scheduleMobileVaultSync();
-      toast('已加密保存');
-    });
-  }
+  const touch = () => {
+    if (mvKey) scheduleMobileVaultLock();
+  };
+  [$('.m-view[data-tab="vault"]'), $('#m-vault-modal')].forEach((node) => {
+    if (!node) return;
+    node.addEventListener('pointerdown', touch, { passive: true });
+    node.addEventListener('input', touch);
+  });
 
-  if ($('#m-v-list')) {
-    $('#m-v-list').addEventListener('click', async (e) => {
-      const eye = e.target.closest('[data-mv-eye]');
-      if (eye) {
-        const id = eye.dataset.mvEye;
-        if (mvRevealed.has(id)) mvRevealed.delete(id);
-        else mvRevealed.add(id);
-        scheduleMobileVaultLock();
-        return renderMobileVault();
-      }
-      const cu = e.target.closest('[data-mv-copy-user]');
-      if (cu) {
-        const item = mvEntries.find((x) => x.id === cu.dataset.mvCopyUser);
-        if (item && navigator.clipboard) {
-          await navigator.clipboard.writeText(item.username).catch(() => {});
-          toast('账号已复制');
+  const setupPwd = $('#m-v-setup-pwd');
+  setupPwd.addEventListener('input', () => renderMvStrength('#m-v-setup-strength', setupPwd.value));
+  const vePwd = $('#m-ve-pwd');
+  vePwd.addEventListener('input', () => renderMvStrength('#m-ve-strength', vePwd.value));
+
+  const setupForm = $('#m-v-setup-form');
+  setupForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (mvBusy) return;
+    const p1 = setupPwd.value;
+    const p2 = $('#m-v-setup-pwd2').value;
+    if (p1.length < 6) return toast('主密码至少 6 位');
+    if (p1 !== p2) return toast('两次输入的主密码不一致');
+    mvBusy = 'setup';
+    renderMobileVault();
+    try {
+      if (mvLoggedIn()) {
+        let remote = null;
+        try {
+          remote = await mvFetchRemoteVaultEnv(await ensureToken());
+        } catch (_) {
+          // 网络不通也允许先建；之后同步时按主密码是否一致处理，不会互相覆盖账号
         }
-        return;
-      }
-      const cp = e.target.closest('[data-mv-copy-pwd]');
-      if (cp) {
-        const item = mvEntries.find((x) => x.id === cp.dataset.mvCopyPwd);
-        if (item && navigator.clipboard) {
-          await navigator.clipboard.writeText(item.password).catch(() => {});
-          toast('密码已复制');
+        if (remote) {
+          toast('云端已经有密码本了：点「从云端拉取密码本」，用电脑端的主密码解锁');
+          return;
         }
+      }
+      if (readLocalVaultEnv()) {
+        toast('本机已经有密码本了，请直接解锁');
         return;
       }
-      const ed = e.target.closest('[data-mv-edit]');
-      if (ed) {
-        const item = mvEntries.find((x) => x.id === ed.dataset.mvEdit);
-        if (item) openModal(item);
+      const saltBytes = window.crypto.getRandomValues(new Uint8Array(16));
+      const saltB64 = bufToB64(saltBytes);
+      const key = await deriveVaultKey(p1, saltBytes, M_VAULT_ITER);
+      writeLocalVaultEnv(await encryptVaultWithKey(key, saltB64, M_VAULT_ITER, []));
+      mvKey = key;
+      mvSaltB64 = saltB64;
+      mvIter = M_VAULT_ITER;
+      mvEntries = [];
+      mvConflict = false;
+      setupForm.reset();
+      mvSetPeek(setupPwd, false);
+      renderMvStrength('#m-v-setup-strength', '');
+      scheduleMobileVaultLock();
+      scheduleMobileVaultSync();
+      toast('密码本已创建并解锁');
+    } catch (err) {
+      toast(`创建失败：${err.message}`);
+    } finally {
+      mvBusy = '';
+      renderMobileVault();
+    }
+  });
+
+  $('#m-v-unlock-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (mvBusy) return;
+    const input = $('#m-v-unlock-pwd');
+    const pwd = input.value;
+    const env = readLocalVaultEnv();
+    if (!env || !pwd) return;
+    mvBusy = 'unlock';
+    renderMobileVault();
+    try {
+      const iter = Number(env.iter) || M_VAULT_ITER;
+      const key = await deriveVaultKey(pwd, b64ToBuf(env.salt), iter);
+      const plain = await decryptVaultWithKey(key, env);
+      mvKey = key;
+      mvSaltB64 = env.salt;
+      mvIter = iter;
+      mvEntries = Array.isArray(plain && plain.entries) ? plain.entries : [];
+      mvFilterCat = 'ALL';
+      mvRevealed.clear();
+      input.value = '';
+      mvSetPeek(input, false);
+      scheduleMobileVaultLock();
+      toast('已解锁');
+    } catch (_) {
+      toast('主密码不正确');
+    } finally {
+      mvBusy = '';
+      renderMobileVault();
+    }
+  });
+
+  ['#m-v-pull-init', '#m-v-pull-lock', '#m-v-alert-btn'].forEach((sel) => {
+    $(sel).addEventListener('click', () => pullMobileVault());
+  });
+  $('#m-v-go-cloud').addEventListener('click', () => switchTab('cloud'));
+  $('#m-v-btn-lock').addEventListener('click', () => lockMobileVault('已上锁'));
+  $('#m-v-btn-new').addEventListener('click', () => openMobileVaultEditor(null));
+  $('#m-v-search').addEventListener('input', renderMobileVaultList);
+  $('#m-v-cats').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-mv-cat]');
+    if (!btn) return;
+    mvFilterCat = btn.dataset.mvCat;
+    renderMobileVaultList();
+  });
+
+  const modal = $('#m-vault-modal');
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) closeMobileVaultEditor();
+  });
+  $('#m-ve-close').addEventListener('click', closeMobileVaultEditor);
+  $('#m-ve-gen').addEventListener('click', () => {
+    vePwd.value = genMobilePassword(16);
+    mvSetPeek(vePwd, true);
+    renderMvStrength('#m-ve-strength', vePwd.value);
+  });
+
+  const form = $('#m-ve-form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!mvKey || !Array.isArray(mvEntries)) return toast('密码本已上锁，请先解锁');
+    const title = $('#m-ve-title').value.trim().slice(0, 80);
+    if (!title) return toast('请填写平台或名称');
+    const picked = form.querySelector('input[name="m-ve-cat"]:checked');
+    const now = new Date().toISOString();
+    const old = mvEditingId ? mvEntries.find((x) => x.id === mvEditingId) : null;
+    const entry = {
+      id: old ? old.id : mvNewId(),
+      title,
+      category: picked && M_VAULT_CATS.includes(picked.value) ? picked.value : '其他',
+      url: $('#m-ve-url').value.trim().slice(0, 300),
+      username: $('#m-ve-user').value.trim().slice(0, 160),
+      password: vePwd.value.slice(0, 500),
+      note: $('#m-ve-note').value.trim().slice(0, 1000),
+      favorite: $('#m-ve-fav').checked,
+      createdAt: old ? old.createdAt || now : now,
+      updatedAt: now,
+    };
+    const next = old ? mvEntries.map((x) => (x.id === old.id ? entry : x)) : [entry, ...mvEntries];
+    try {
+      await persistMobileVault(next);
+      closeMobileVaultEditor();
+      toast(old ? '已更新并加密保存' : '已加密保存');
+    } catch (err) {
+      toast(`保存失败：${err.message}`);
+    }
+  });
+
+  $('#m-v-list').addEventListener('click', async (e) => {
+    if (!mvKey || !Array.isArray(mvEntries)) return;
+    const t = e.target;
+    const find = (id) => mvEntries.find((x) => x.id === id);
+    if (t.closest('[data-mv-new]')) {
+      openMobileVaultEditor(null);
+      return;
+    }
+    const eye = t.closest('[data-mv-eye]');
+    if (eye) {
+      const id = eye.dataset.mvEye;
+      if (mvRevealed.has(id)) mvRevealed.delete(id);
+      else mvRevealed.add(id);
+      renderMobileVaultList();
+      return;
+    }
+    const copyBtn = t.closest('[data-mv-copy-user], [data-mv-copy-pwd]');
+    if (copyBtn) {
+      const isPwd = copyBtn.hasAttribute('data-mv-copy-pwd');
+      const item = find(isPwd ? copyBtn.dataset.mvCopyPwd : copyBtn.dataset.mvCopyUser);
+      if (!item) return;
+      if (!(await mvCopyText(isPwd ? item.password : item.username))) {
+        toast(isPwd ? '复制失败：点眼睛图标显示后长按复制' : '复制失败：长按账号文字手动复制');
         return;
       }
-      const dl = e.target.closest('[data-mv-del]');
-      if (dl) {
-        const item = mvEntries.find((x) => x.id === dl.dataset.mvDel);
-        if (!item || !window.confirm(`确定删除「${item.title}」吗？`)) return;
-        mvEntries = mvEntries.filter((x) => x.id !== item.id);
-        const env = await encryptVaultWithKey(mvKey, mvSaltB64, mvIter, mvEntries);
-        writeLocalVaultEnv(env);
-        renderMobileVault();
-        scheduleMobileVaultSync();
-        toast('已删除并重新加密');
+      copyBtn.classList.add('is-done');
+      copyBtn.innerHTML = MV_ICONS.check;
+      setTimeout(() => {
+        if (!copyBtn.isConnected) return;
+        copyBtn.classList.remove('is-done');
+        copyBtn.innerHTML = MV_ICONS.copy;
+      }, 1500);
+      toast(isPwd ? '密码已复制' : '账号已复制');
+      return;
+    }
+    const fav = t.closest('[data-mv-fav]');
+    if (fav) {
+      const item = find(fav.dataset.mvFav);
+      if (!item) return;
+      const now = new Date().toISOString();
+      try {
+        await persistMobileVault(mvEntries.map((x) => (x.id === item.id ? { ...x, favorite: !x.favorite, updatedAt: now } : x)));
+        toast(item.favorite ? '已取消星标' : '已设为星标');
+      } catch (err) {
+        toast(`保存失败：${err.message}`);
       }
-    });
-  }
+      return;
+    }
+    const ed = t.closest('[data-mv-edit]');
+    if (ed) {
+      const item = find(ed.dataset.mvEdit);
+      if (item) openMobileVaultEditor(item);
+      return;
+    }
+    const dl = t.closest('[data-mv-del]');
+    if (dl) {
+      const item = find(dl.dataset.mvDel);
+      if (!item || !window.confirm(`确定删除「${item.title || '未命名账号'}」吗？删除后无法恢复。`)) return;
+      mvRevealed.delete(item.id);
+      try {
+        await persistMobileVault(mvEntries.filter((x) => x.id !== item.id));
+        toast('已删除');
+      } catch (err) {
+        toast(`删除失败：${err.message}`);
+      }
+    }
+  });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && mvKey) lockMobileVault();
+    if (document.hidden) {
+      if (mvKey) lockMobileVault();
+      return;
+    }
+    scheduleMobileVaultSync(600);
   });
-}
-
-let mvSyncTimer = null;
-function scheduleMobileVaultSync() {
-  if (cloud.mode !== 'online' || !cloud.session || !cloud.session.accessToken) return;
-  if (mvSyncTimer) clearTimeout(mvSyncTimer);
-  mvSyncTimer = setTimeout(() => {
-    mvSyncTimer = null;
-    syncWithSupabase('both', true).catch((err) => addLog('error', `密码本同步失败：${err.message}`));
-  }, 2000);
 }
 
 /* ---------------- 启动 ---------------- */
+
+function isNativeApp() {
+  const cap = window.Capacitor;
+  if (!cap) return false;
+  if (typeof cap.isNativePlatform === 'function') return cap.isNativePlatform();
+  return typeof cap.getPlatform === 'function' && cap.getPlatform() !== 'web';
+}
+
+function setupServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  if (isNativeApp()) {
+    // 安装包里的页面本来就在本地；旧版注册过的离线缓存会让升级后还跑旧文件
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => {});
+    if (window.caches) {
+      caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+        .catch(() => {});
+    }
+    return;
+  }
+  if (location.protocol.startsWith('http')) navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
 
 function boot() {
   initMobileVault();
   applyTheme(wbState.theme);
   renderAll();
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
-  }
+  setupServiceWorker();
   if (cloud.mode === 'online' && cloud.session && cloud.session.accessToken) {
     setTimeout(() => {
       syncWithSupabase('both', true).catch((err) => addLog('error', err.message));

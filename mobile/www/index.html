@@ -236,45 +236,84 @@
 
       <!-- 5. 零知识加密密码本 -->
       <section class="m-view" data-tab="vault">
-        <div class="m-row-head">
-          <div>
-            <h2>加密密码本</h2>
-            <p class="m-muted">AES-256-GCM 零知识加密 · 与电脑端密文互通</p>
+        <div class="mv-hero" id="m-v-hero">
+          <div class="mv-hero-top">
+            <span class="mv-hero-icon" id="m-v-hero-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="15.4" r="1.4" fill="currentColor"/></svg>
+            </span>
+            <div class="mv-hero-txt">
+              <strong id="m-v-hero-title">加密密码本</strong>
+              <span id="m-v-hero-sub"><span class="mv-hero-algo">AES-256-GCM </span>零知识加密 · 与电脑端互通</span>
+            </div>
+            <div class="mv-hero-acts">
+              <button class="mv-hero-btn" id="m-v-btn-lock" type="button" hidden>上锁</button>
+              <button class="mv-hero-btn mv-hero-btn--solid" id="m-v-btn-new" type="button" hidden>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                <span>新增</span>
+              </button>
+            </div>
           </div>
-          <button class="m-btn m-btn--primary" id="m-v-btn-new" type="button" hidden>新增</button>
+          <div class="mv-hero-chips" id="m-v-status"></div>
         </div>
 
-        <!-- 首次创建态 -->
-        <div class="m-card m-vault-gate" id="m-v-setup" hidden>
-          <h3>创建加密密码本</h3>
-          <p class="m-muted">主密码绝不保存、不上传云端，遗忘无法找回。如果已在电脑端创建过密码本，请先点下方「从云端拉取」。</p>
+        <!-- 手机与云端主密码不一致时的提示 -->
+        <div class="mv-alert" id="m-v-alert" hidden>
+          <p>电脑端（云端）那本密码本的主密码和手机上的不同，已暂停自动同步。</p>
+          <button class="m-btn" id="m-v-alert-btn" type="button">以云端为准</button>
+        </div>
+
+        <!-- 本机还没有密码本 -->
+        <div class="m-card mv-gate" id="m-v-setup" hidden>
+          <div class="mv-gate-block">
+            <h3>电脑上已经有密码本？</h3>
+            <p class="m-muted" id="m-v-cloud-tip"></p>
+            <button class="m-btn m-btn--primary m-btn--full" id="m-v-pull-init" type="button">从云端拉取密码本</button>
+            <button class="m-btn m-btn--primary m-btn--full" id="m-v-go-cloud" type="button" hidden>去「云同步」登录</button>
+          </div>
+          <div class="mv-divider"><span>或者在手机上新建一本</span></div>
           <form class="m-form" id="m-v-setup-form">
-            <input id="m-v-setup-pwd" type="password" placeholder="设置主密码（至少 6 位）" minlength="6" autocomplete="new-password" required />
-            <input id="m-v-setup-pwd2" type="password" placeholder="确认主密码" minlength="6" autocomplete="new-password" required />
-            <button class="m-btn m-btn--primary m-btn--full" type="submit">创建并解锁</button>
+            <div class="mv-pwd-field">
+              <input id="m-v-setup-pwd" type="password" placeholder="设置主密码（至少 6 位）" minlength="6" autocomplete="new-password" required />
+              <button class="mv-peek" type="button" data-mv-peek="m-v-setup-pwd" aria-label="显示密码"></button>
+            </div>
+            <div class="mv-strength" id="m-v-setup-strength" data-level="0"><i></i><span></span></div>
+            <input id="m-v-setup-pwd2" type="password" placeholder="再输一次确认" minlength="6" autocomplete="new-password" required />
+            <button class="m-btn m-btn--full" type="submit">创建并解锁</button>
           </form>
-          <button class="m-btn m-btn--full" id="m-v-pull-init" type="button">从云端拉取已有密文</button>
+          <p class="mv-warn">主密码不保存、不上传，忘了就没法找回，请务必记牢。</p>
         </div>
 
         <!-- 锁定态 -->
-        <div class="m-card m-vault-gate" id="m-v-lock" hidden>
-          <h3>密码本已锁定</h3>
-          <p class="m-muted" id="m-v-lock-meta">密文已保存在本机，输入主密码即可解密查看。</p>
+        <div class="m-card mv-gate" id="m-v-lock" hidden>
+          <div class="mv-gate-head">
+            <span class="mv-lock-badge" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="15.4" r="1.4" fill="currentColor"/></svg>
+            </span>
+            <div>
+              <h3>密码本已锁定</h3>
+              <p class="m-muted" id="m-v-lock-meta">输入主密码解密查看</p>
+            </div>
+          </div>
           <form class="m-form" id="m-v-unlock-form">
-            <input id="m-v-unlock-pwd" type="password" placeholder="输入主密码解锁…" autocomplete="current-password" required />
-            <button class="m-btn m-btn--primary m-btn--full" type="submit">解锁查看</button>
+            <div class="mv-pwd-field">
+              <input id="m-v-unlock-pwd" type="password" placeholder="输入主密码" autocomplete="current-password" required />
+              <button class="mv-peek" type="button" data-mv-peek="m-v-unlock-pwd" aria-label="显示密码"></button>
+            </div>
+            <button class="m-btn m-btn--primary m-btn--full" id="m-v-unlock-btn" type="submit">解锁查看</button>
           </form>
-          <button class="m-btn m-btn--full" id="m-v-pull-lock" type="button">同步云端最新密文</button>
+          <button class="m-btn m-btn--full mv-btn-soft" id="m-v-pull-lock" type="button">从云端拉取最新版本</button>
+          <p class="m-muted mv-center" id="m-v-lock-tip"></p>
         </div>
 
         <!-- 解锁态 -->
-        <div id="m-v-unlocked" hidden>
-          <div class="m-vault-bar">
-            <input id="m-v-search" type="search" placeholder="搜索平台、账号或备注…" />
-            <button class="m-btn" id="m-v-btn-lock" type="button">上锁</button>
-          </div>
-          <div class="m-muted m-vault-hint" id="m-v-count">0 条账号 · 切后台或 5 分钟无操作自动上锁</div>
-          <div class="m-stack" id="m-v-list"></div>
+        <div class="mv-unlocked" id="m-v-unlocked" hidden>
+          <label class="mv-search">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m13.2 13.2 3.6 3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+            <input id="m-v-search" type="search" placeholder="搜索平台、账号或备注" autocomplete="off" />
+          </label>
+          <div class="mv-cats" id="m-v-cats"></div>
+          <div class="mv-list" id="m-v-list"></div>
+          <p class="mv-foot-tip" id="m-v-count"></p>
         </div>
       </section>
     </main>
@@ -391,33 +430,61 @@
 
   <!-- 密码本条目编辑弹层 -->
   <div class="m-modal" id="m-vault-modal" hidden>
-    <div class="m-modal-sheet">
+    <div class="m-modal-sheet mv-sheet">
       <div class="m-modal-head">
-        <strong id="m-ve-head">新增账号</strong>
-        <button class="m-btn" id="m-ve-close" type="button">关闭</button>
+        <div class="mv-sheet-title">
+          <strong id="m-ve-head">新增账号</strong>
+          <span>保存时用主密码加密，明文不落盘</span>
+        </div>
+        <button class="mv-close" id="m-ve-close" type="button" aria-label="关闭">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 5.5 9 9M14.5 5.5l-9 9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
       </div>
       <form class="m-modal-body" id="m-ve-form">
-        <input id="m-ve-title" type="text" placeholder="平台 / 名称（必填）" maxlength="80" required />
-        <select id="m-ve-cat">
-          <option value="工作系统">工作系统</option>
-          <option value="个人账号">个人账号</option>
-          <option value="邮箱">邮箱</option>
-          <option value="开发工具">开发工具</option>
-          <option value="服务器">服务器</option>
-          <option value="其他">其他</option>
-        </select>
-        <input id="m-ve-url" type="text" placeholder="登录网址（选填）" maxlength="300" />
-        <input id="m-ve-user" type="text" placeholder="账号 / 用户名 / 邮箱" maxlength="160" autocomplete="off" />
-        <div class="m-vault-pwd-row">
-          <input id="m-ve-pwd" type="password" placeholder="密码" maxlength="500" autocomplete="new-password" />
-          <button class="m-btn" id="m-ve-gen" type="button">随机</button>
-        </div>
-        <textarea id="m-ve-note" class="m-note" rows="3" placeholder="备注（全程加密）…" maxlength="1000"></textarea>
-        <label class="m-link-toggle">
-          <input id="m-ve-fav" type="checkbox" />
-          <span>星标置顶</span>
+        <label class="mv-label">
+          <span>平台 / 名称</span>
+          <input id="m-ve-title" type="text" placeholder="例如 GitHub、公司 OA" maxlength="80" required />
         </label>
-        <button class="m-btn m-btn--primary m-btn--full" type="submit">加密保存</button>
+        <div class="mv-label">
+          <span>分类</span>
+          <div class="mv-cat-pick" id="m-ve-cat-pick">
+            <label><input type="radio" name="m-ve-cat" value="工作系统" checked /><span>工作系统</span></label>
+            <label><input type="radio" name="m-ve-cat" value="个人账号" /><span>个人账号</span></label>
+            <label><input type="radio" name="m-ve-cat" value="邮箱" /><span>邮箱</span></label>
+            <label><input type="radio" name="m-ve-cat" value="开发工具" /><span>开发工具</span></label>
+            <label><input type="radio" name="m-ve-cat" value="服务器" /><span>服务器</span></label>
+            <label><input type="radio" name="m-ve-cat" value="其他" /><span>其他</span></label>
+          </div>
+        </div>
+        <label class="mv-label">
+          <span>登录网址（选填）</span>
+          <input id="m-ve-url" type="text" inputmode="url" placeholder="例如 github.com" maxlength="300" autocapitalize="off" spellcheck="false" />
+        </label>
+        <label class="mv-label">
+          <span>账号</span>
+          <input id="m-ve-user" type="text" placeholder="用户名 / 邮箱 / 手机号" maxlength="160" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        </label>
+        <div class="mv-label">
+          <span>密码</span>
+          <div class="mv-pwd-row">
+            <div class="mv-pwd-field">
+              <input id="m-ve-pwd" type="password" placeholder="输入或点「生成」" maxlength="500" autocomplete="new-password" autocapitalize="off" spellcheck="false" />
+              <button class="mv-peek" type="button" data-mv-peek="m-ve-pwd" aria-label="显示密码"></button>
+            </div>
+            <button class="mv-gen" id="m-ve-gen" type="button">生成</button>
+          </div>
+          <div class="mv-strength" id="m-ve-strength" data-level="0"><i></i><span></span></div>
+        </div>
+        <label class="mv-label">
+          <span>备注（选填）</span>
+          <textarea id="m-ve-note" class="m-note mv-note-input" rows="3" placeholder="安全问题、绑定手机等，全程加密" maxlength="1000"></textarea>
+        </label>
+        <label class="mv-switch-row">
+          <span>星标置顶</span>
+          <input id="m-ve-fav" type="checkbox" />
+          <i class="mv-switch" aria-hidden="true"></i>
+        </label>
+        <button class="m-btn m-btn--primary m-btn--full mv-save" type="submit">加密保存</button>
       </form>
     </div>
   </div>

@@ -302,8 +302,13 @@ function createPasswordVault(options) {
       const iter = Number(env.iter) || KDF_ITER;
       key = deriveKey(pwd, salt, iter);
       const plain = decryptWithKey(key, env);
+      // normalizeEntry 会把 updatedAt 记成当前时间，解锁只是读取，要保留原值
       const list = Array.isArray(plain && plain.entries)
-        ? plain.entries.map((item) => normalizeEntry(item, item))
+        ? plain.entries.map((item) => {
+            const entry = normalizeEntry(item, item);
+            if (item && item.updatedAt) entry.updatedAt = String(item.updatedAt);
+            return entry;
+          })
         : [];
       if (activeKey) {
         try { activeKey.fill(0); } catch (_) {}

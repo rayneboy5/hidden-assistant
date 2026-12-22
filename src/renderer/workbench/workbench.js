@@ -330,12 +330,15 @@ const el = {
   vaultSetupForm: $('#vault-setup-form'),
   vaultSetupPwd: $('#vault-setup-pwd'),
   vaultSetupPwd2: $('#vault-setup-pwd2'),
+  vaultSetupStrength: $('#vault-setup-strength'),
+  vaultSetupBtn: $('#vault-setup-btn'),
   btnVaultPullCloudInit: $('#btn-vault-pull-cloud-init'),
   btnVaultImportInit: $('#btn-vault-import-init'),
   vaultLockView: $('#vault-lock-view'),
   vaultLockMeta: $('#vault-lock-meta'),
   vaultUnlockForm: $('#vault-unlock-form'),
   vaultUnlockPwd: $('#vault-unlock-pwd'),
+  vaultUnlockBtn: $('#vault-unlock-btn'),
   btnVaultPullCloud: $('#btn-vault-pull-cloud'),
   btnVaultImportLock: $('#btn-vault-import-lock'),
   vaultUnlockedView: $('#vault-unlocked-view'),
@@ -353,7 +356,7 @@ const el = {
   veUrl: $('#ve-url'),
   veUsername: $('#ve-username'),
   vePassword: $('#ve-password'),
-  btnVeEye: $('#btn-ve-eye'),
+  veStrength: $('#ve-strength'),
   btnVeGen: $('#btn-ve-gen'),
   veNote: $('#ve-note'),
   veFavorite: $('#ve-favorite'),
@@ -364,6 +367,7 @@ const el = {
   vpOld: $('#vp-old'),
   vpNew: $('#vp-new'),
   vpNew2: $('#vp-new2'),
+  vpStrength: $('#vp-strength'),
   syncE2eeEnabled: $('#sync-e2ee-enabled'),
   syncE2eePass: $('#sync-e2ee-pass'),
   syncAutoStartup: $('#sync-auto-startup'),
@@ -3250,6 +3254,8 @@ document.addEventListener('drop', async (event) => {
   if (el.giteeCfgModal && !el.giteeCfgModal.hidden) return;
   if (el.giteeCloudModal && !el.giteeCloudModal.hidden) return;
   if (el.projSyncModal && !el.projSyncModal.hidden) return;
+  if (el.vaultEntryModal && !el.vaultEntryModal.hidden) return;
+  if (el.vaultPasswdModal && !el.vaultPasswdModal.hidden) return;
   // 内置应用页上松手多半是没对准应用里的拖放区，不该被当成 MES 导入
   if (APP_SCENES[currentScene()]) return;
   const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
@@ -4220,6 +4226,14 @@ document.addEventListener('keydown', (event) => {
       closeGiteeConfigModal();
       return;
     }
+    if (el.vaultEntryModal && !el.vaultEntryModal.hidden) {
+      closeVaultEntryModal();
+      return;
+    }
+    if (el.vaultPasswdModal && !el.vaultPasswdModal.hidden) {
+      closeVaultPasswdModal();
+      return;
+    }
     if (el.ktEditModal && !el.ktEditModal.hidden) {
       closeTaskEditModal();
       return;
@@ -4861,21 +4875,121 @@ function boot() {
 
 /* ---------------- 零知识加密密码本（渲染层仅解锁态持有内存副本） ---------------- */
 
+const VAULT_CATS = ['工作系统', '个人账号', '邮箱', '开发工具', '服务器', '其他'];
+const VAULT_TONES = {
+  工作系统: 'work',
+  个人账号: 'personal',
+  邮箱: 'mail',
+  开发工具: 'dev',
+  服务器: 'server',
+  其他: 'other',
+};
+const VAULT_STRENGTH_TEXT = ['', '弱', '一般', '较强', '很强'];
+const VAULT_ICONS = {
+  copy: '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9.5" height="9.5" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M13 7V5.3a1.8 1.8 0 0 0-1.8-1.8H5.3a1.8 1.8 0 0 0-1.8 1.8v5.9A1.8 1.8 0 0 0 5.3 13H7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
+  check: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4.6 10.4 3.5 3.5 7.3-7.8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  eye: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M1.9 10S4.9 4.6 10 4.6s8.1 5.4 8.1 5.4-3 5.4-8.1 5.4S1.9 10 1.9 10Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="10" cy="10" r="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
+  eyeOff: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.3 4.8A8 8 0 0 1 10 4.6c5.1 0 8.1 5.4 8.1 5.4a13.7 13.7 0 0 1-2 2.8M12.1 15.1a7.8 7.8 0 0 1-2.1.3c-5.1 0-8.1-5.4-8.1-5.4a13.9 13.9 0 0 1 3-3.5M8.2 8.2a2.5 2.5 0 0 0 3.6 3.6M3.2 3.2l13.6 13.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  star: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2.8 2.2 4.6 5 .7-3.6 3.5.9 5L10 14.2l-4.5 2.4.9-5L2.8 8.1l5-.7L10 2.8Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+  link: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11.5 3.5h5v5M16.5 3.5 9.2 10.8M14.5 11.5v3.3a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V7.2a1.7 1.7 0 0 1 1.7-1.7h3.3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  key: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15.5" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m11 12.5 8.5-8.5M16.2 7.3l2.6 2.6M13.8 9.7l2 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m15.6 15.6 4.4 4.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+};
+
 let vaultStatus = { initialized: false, unlocked: false, entryCount: 0, autoLockMinutes: 5, updatedAt: '' };
 let vaultEntries = [];
 let vaultFilterCat = 'ALL';
 let vaultEditingId = null;
+let vaultBusy = ''; // '' | 'setup' | 'unlock' | 'pull'
 const vaultRevealedIds = new Set();
+
+function vaultCatOf(item) {
+  return VAULT_CATS.includes(item && item.category) ? item.category : '其他';
+}
+
+function vaultStrength(pwd) {
+  const s = String(pwd || '');
+  if (!s) return 0;
+  if (s.length < 8) return 1;
+  const kinds = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((re) => re.test(s)).length;
+  const score = kinds + (s.length >= 12 ? 1 : 0) + (s.length >= 16 ? 1 : 0);
+  if (score >= 5) return 4;
+  if (score >= 4) return 3;
+  if (score >= 3) return 2;
+  return 1;
+}
+
+function renderVaultStrength(box, pwd) {
+  if (!box) return;
+  const level = vaultStrength(pwd);
+  box.dataset.level = String(level);
+  const label = box.querySelector('span');
+  if (label) label.textContent = VAULT_STRENGTH_TEXT[level];
+}
+
+function setVaultPeek(input, show) {
+  if (!input) return;
+  input.type = show ? 'text' : 'password';
+  const btn = document.querySelector(`[data-vault-peek="${input.id}"]`);
+  if (!btn) return;
+  btn.innerHTML = show ? VAULT_ICONS.eyeOff : VAULT_ICONS.eye;
+  btn.classList.toggle('is-on', show);
+  btn.title = show ? '隐藏密码' : '显示密码';
+}
+
+function setVaultBtnBusy(btn, busy, busyText) {
+  if (!btn) return;
+  const label = btn.querySelector('span') || btn;
+  if (!btn.dataset.idleText) btn.dataset.idleText = label.textContent;
+  label.textContent = busy ? busyText : btn.dataset.idleText;
+  btn.disabled = busy;
+}
+
+function vaultFmtTime(iso) {
+  const d = new Date(iso || '');
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  const year = d.getFullYear() === new Date().getFullYear() ? '' : `${d.getFullYear()}-`;
+  return `${year}${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function vaultInitial(title) {
+  const ch = Array.from(String(title || '').trim())[0] || '#';
+  return /[a-z]/i.test(ch) ? ch.toUpperCase() : ch;
+}
+
+// 只打开网页地址；没写协议的按 https 补全，其它协议一律不打开
+function vaultNormUrl(url) {
+  const s = String(url || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) || /^(javascript|data|vbscript|file|blob|about|mailto|tel):/i.test(s)) return '';
+  return `https://${s}`;
+}
+
+function vaultHostOf(url) {
+  const full = vaultNormUrl(url);
+  if (!full) return '';
+  try {
+    return new URL(full).host.replace(/^www\./i, '');
+  } catch (_) {
+    return '';
+  }
+}
 
 function clearVaultMemory() {
   vaultEntries = [];
   vaultRevealedIds.clear();
-  vaultEditingId = null;
-  if (el.vaultEntryModal) el.vaultEntryModal.hidden = true;
-  if (el.vaultPasswdModal) el.vaultPasswdModal.hidden = true;
-  if (el.vaultUnlockPwd) el.vaultUnlockPwd.value = '';
-  if (el.vaultSetupPwd) el.vaultSetupPwd.value = '';
-  if (el.vaultSetupPwd2) el.vaultSetupPwd2.value = '';
+  vaultFilterCat = 'ALL';
+  closeVaultEntryModal();
+  closeVaultPasswdModal();
+  [el.vaultUnlockPwd, el.vaultSetupPwd, el.vaultSetupPwd2].forEach((input) => {
+    if (!input) return;
+    input.value = '';
+    setVaultPeek(input, false);
+  });
+  renderVaultStrength(el.vaultSetupStrength, '');
+  if (el.vaultSearch) el.vaultSearch.value = '';
   if (el.vaultList) el.vaultList.innerHTML = '';
 }
 
@@ -4895,26 +5009,105 @@ function renderVaultView() {
     el.vaultAutolockSelect.value = String(vaultStatus.autoLockMinutes);
   }
 
+  setVaultBtnBusy(el.vaultSetupBtn, vaultBusy === 'setup', '正在创建…');
+  setVaultBtnBusy(el.vaultUnlockBtn, vaultBusy === 'unlock', '正在解密…');
+  setVaultBtnBusy(el.btnVaultPullCloudInit, vaultBusy === 'pull', '正在拉取…');
+  setVaultBtnBusy(el.btnVaultPullCloud, vaultBusy === 'pull', '正在拉取…');
+
   if (initialized && !unlocked && el.vaultLockMeta) {
     const cnt = Number(vaultStatus.entryCount) || 0;
-    const upd = vaultStatus.updatedAt ? vaultStatus.updatedAt.replace('T', ' ').slice(0, 19) : '—';
-    el.vaultLockMeta.textContent = `本地已加密保存 ${cnt} 条账号（更新于 ${upd}），输入主密码即可解密查看。`;
+    const upd = vaultFmtTime(vaultStatus.updatedAt);
+    el.vaultLockMeta.textContent = `本机已加密保存 ${cnt} 个账号${upd ? `，更新于 ${upd}` : ''}。输入主密码解锁查看。`;
   }
 
-  if (unlocked) {
-    renderVaultEntries();
+  if (unlocked) renderVaultEntries();
+}
+
+function vaultCardHtml(item) {
+  const id = escapeHtml(item.id);
+  const cat = vaultCatOf(item);
+  const host = vaultHostOf(item.url);
+  const openUrl = host ? vaultNormUrl(item.url) : '';
+  const upd = vaultFmtTime(item.updatedAt);
+  const rev = vaultRevealedIds.has(item.id);
+  const empty = '<span class="vault-field-val is-empty">未填写</span>';
+  const userVal = item.username
+    ? `<span class="vault-field-val" title="${escapeHtml(item.username)}">${escapeHtml(item.username)}</span>`
+    : empty;
+  let pwdVal = empty;
+  if (item.password) {
+    pwdVal = rev
+      ? `<span class="vault-field-val">${escapeHtml(item.password)}</span>`
+      : '<span class="vault-field-val is-masked">••••••••</span>';
   }
+  const sub = openUrl
+    ? `<button class="vault-host" type="button" data-ve-open="${escapeHtml(openUrl)}" title="在浏览器打开 ${escapeHtml(openUrl)}"><span>${escapeHtml(host)}</span>${VAULT_ICONS.link}</button>`
+    : `<span class="vault-sub">${escapeHtml(upd ? `更新于 ${upd}` : '未填写网址')}</span>`;
+  return `<article class="vault-card" data-tone="${VAULT_TONES[cat]}" data-ve-id="${id}">
+    <div class="vault-card-head">
+      <span class="vault-avatar" aria-hidden="true">${escapeHtml(vaultInitial(item.title))}</span>
+      <div class="vault-card-title">
+        <strong title="${escapeHtml(item.title || '')}">${escapeHtml(item.title || '未命名账号')}</strong>
+        ${sub}
+      </div>
+      <button class="vault-star${item.favorite ? ' is-on' : ''}" type="button" data-ve-fav="${id}" title="${item.favorite ? '取消星标' : '星标置顶'}">${VAULT_ICONS.star}</button>
+    </div>
+    <div class="vault-fields">
+      <div class="vault-field">
+        <span class="vault-field-lbl">账号</span>
+        ${userVal}
+        ${item.username ? `<button class="vault-icon-btn" type="button" data-ve-copy-user="${id}" title="复制账号">${VAULT_ICONS.copy}</button>` : ''}
+      </div>
+      <div class="vault-field">
+        <span class="vault-field-lbl">密码</span>
+        ${pwdVal}
+        ${item.password ? `<button class="vault-icon-btn" type="button" data-ve-toggle="${id}" title="${rev ? '隐藏密码' : '显示密码'}">${rev ? VAULT_ICONS.eyeOff : VAULT_ICONS.eye}</button>
+        <button class="vault-icon-btn" type="button" data-ve-copy-pwd="${id}" title="复制密码">${VAULT_ICONS.copy}</button>` : ''}
+      </div>
+    </div>
+    ${item.note ? `<p class="vault-note" title="${escapeHtml(item.note)}">${escapeHtml(item.note)}</p>` : ''}
+    <div class="vault-card-foot">
+      <span class="vault-tag">${escapeHtml(cat)}</span>
+      ${openUrl && upd ? `<span class="vault-time" title="最近更新">${escapeHtml(upd)}</span>` : ''}
+      <span class="vault-spacer"></span>
+      <button class="vault-text-btn" type="button" data-ve-edit="${id}">编辑</button>
+      <button class="vault-text-btn vault-text-btn--danger" type="button" data-ve-del="${id}">删除</button>
+    </div>
+  </article>`;
 }
 
 function renderVaultEntries() {
   if (!el.vaultList) return;
+  const total = vaultEntries.length;
+  const counts = { ALL: total, FAV: 0 };
+  vaultEntries.forEach((item) => {
+    const cat = vaultCatOf(item);
+    counts[cat] = (counts[cat] || 0) + 1;
+    if (item.favorite) counts.FAV += 1;
+  });
+  if (!counts[vaultFilterCat]) vaultFilterCat = 'ALL';
+
+  if (el.vaultCats) {
+    el.vaultCats.hidden = total === 0;
+    el.vaultCats.querySelectorAll('[data-vault-cat]').forEach((btn) => {
+      const key = btn.dataset.vaultCat;
+      const n = counts[key] || 0;
+      btn.hidden = key !== 'ALL' && n === 0;
+      btn.classList.toggle('is-on', key === vaultFilterCat);
+      const em = btn.querySelector('em');
+      if (em) em.textContent = String(n);
+    });
+  }
+  const searchBox = el.vaultSearch ? el.vaultSearch.closest('.vault-search-box') : null;
+  if (searchBox) searchBox.hidden = total === 0;
+
   const q = el.vaultSearch ? el.vaultSearch.value.trim().toLowerCase() : '';
-  const filtered = vaultEntries
+  const list = vaultEntries
     .filter((item) => {
       if (vaultFilterCat === 'FAV' && !item.favorite) return false;
-      if (vaultFilterCat !== 'ALL' && vaultFilterCat !== 'FAV' && item.category !== vaultFilterCat) return false;
+      if (vaultFilterCat !== 'ALL' && vaultFilterCat !== 'FAV' && vaultCatOf(item) !== vaultFilterCat) return false;
       if (!q) return true;
-      const hay = `${item.title || ''} ${item.url || ''} ${item.username || ''} ${item.note || ''} ${item.category || ''}`.toLowerCase();
+      const hay = `${item.title || ''} ${item.url || ''} ${item.username || ''} ${item.note || ''} ${vaultCatOf(item)}`.toLowerCase();
       return hay.includes(q);
     })
     .sort((a, b) => {
@@ -4923,56 +5116,27 @@ function renderVaultEntries() {
     });
 
   if (el.vaultCountText) {
-    el.vaultCountText.textContent = filtered.length === vaultEntries.length
-      ? `共 ${vaultEntries.length} 条账号`
-      : `筛选出 ${filtered.length} / ${vaultEntries.length} 条`;
+    el.vaultCountText.textContent = list.length === total ? `共 ${total} 个账号` : `筛选出 ${list.length} / ${total} 个账号`;
   }
 
-  if (!filtered.length) {
-    el.vaultList.innerHTML = vaultEntries.length
-      ? '<div class="card empty-card"><p class="empty">没有匹配的账号记录</p></div>'
-      : '<div class="card empty-card"><p class="empty">密码本还是空的，点右上角「新增账号」添加第一条加密记录。</p></div>';
+  if (!total) {
+    el.vaultList.innerHTML = `<div class="vault-empty">
+      <span class="vault-empty-icon">${VAULT_ICONS.key}</span>
+      <strong>还没有保存账号</strong>
+      <p>点「新增账号」把常用账号加密存进来；手机端新增的账号同步后也会出现在这里。</p>
+      <button class="primary-btn" type="button" data-vault-new>新增第一个账号</button>
+    </div>`;
     return;
   }
-
-  el.vaultList.innerHTML = filtered
-    .map((item) => {
-      const revealed = vaultRevealedIds.has(item.id);
-      const masked = item.password ? (revealed ? item.password : '••••••••••••') : '（未填密码）';
-      const safeUrl = String(item.url || '').trim();
-      const urlBtn = safeUrl
-        ? `<button class="vault-url-link" type="button" data-ve-open="${escapeHtml(safeUrl)}" title="${escapeHtml(safeUrl)}">${escapeHtml(safeUrl.replace(/^https?:\/\//i, ''))}</button>`
-        : '<span class="vault-field-lbl" style="width:auto">无网址</span>';
-      return `<article class="card vault-card" data-ve-id="${escapeHtml(item.id)}">
-        <div class="vault-card-head">
-          <div class="vault-card-title">
-            <button class="vault-fav-btn ${item.favorite ? 'is-on' : ''}" type="button" data-ve-fav="${escapeHtml(item.id)}" title="${item.favorite ? '取消星标' : '标星置顶'}">${item.favorite ? '★' : '☆'}</button>
-            <span>${escapeHtml(item.title)}</span>
-          </div>
-          <span class="vault-cat-pill">${escapeHtml(item.category || '其他')}</span>
-        </div>
-        <div class="vault-field-row">
-          <span class="vault-field-lbl">账号</span>
-          <span class="vault-field-val" title="${escapeHtml(item.username || '')}">${escapeHtml(item.username || '—')}</span>
-          ${item.username ? `<button class="vault-mini-btn" type="button" data-ve-copy-user="${escapeHtml(item.id)}">复制</button>` : ''}
-        </div>
-        <div class="vault-field-row">
-          <span class="vault-field-lbl">密码</span>
-          <span class="vault-field-val">${escapeHtml(masked)}</span>
-          ${item.password ? `<button class="vault-mini-btn" type="button" data-ve-toggle="${escapeHtml(item.id)}">${revealed ? '隐藏' : '查看'}</button>` : ''}
-          ${item.password ? `<button class="vault-mini-btn" type="button" data-ve-copy-pwd="${escapeHtml(item.id)}">复制</button>` : ''}
-        </div>
-        ${item.note ? `<p class="vault-note">${escapeHtml(item.note)}</p>` : ''}
-        <div class="vault-card-foot">
-          ${urlBtn}
-          <div class="rem-actions">
-            <button class="vault-mini-btn" type="button" data-ve-edit="${escapeHtml(item.id)}">编辑</button>
-            <button class="vault-mini-btn" type="button" data-ve-del="${escapeHtml(item.id)}">删除</button>
-          </div>
-        </div>
-      </article>`;
-    })
-    .join('');
+  if (!list.length) {
+    el.vaultList.innerHTML = `<div class="vault-empty">
+      <span class="vault-empty-icon">${VAULT_ICONS.search}</span>
+      <strong>没有匹配的账号</strong>
+      <p>换个关键词，或者切回「全部」看看。</p>
+    </div>`;
+    return;
+  }
+  el.vaultList.innerHTML = list.map(vaultCardHtml).join('');
 }
 
 async function loadVaultStatus() {
@@ -4983,36 +5147,76 @@ async function loadVaultStatus() {
       vaultStatus = res.status;
       if (!vaultStatus.unlocked) clearVaultMemory();
       renderVaultView();
+      if (vaultStatus.initialized && !vaultStatus.unlocked && currentScene() === 'vault' && el.vaultUnlockPwd) {
+        el.vaultUnlockPwd.focus();
+      }
     }
   } catch (_) {}
 }
 
 function openVaultEntryModal(item = null) {
-  if (!el.vaultEntryModal) return;
+  if (!el.vaultEntryModal || !el.vaultEntryForm) return;
+  el.vaultEntryForm.reset();
   vaultEditingId = item ? item.id : null;
   if (el.veModalTitle) el.veModalTitle.textContent = item ? '编辑账号' : '新增账号';
-  if (el.veTitle) el.veTitle.value = item ? (item.title || '') : '';
-  if (el.veCategory) el.veCategory.value = item ? (item.category || '工作系统') : '工作系统';
-  if (el.veUrl) el.veUrl.value = item ? (item.url || '') : '';
-  if (el.veUsername) el.veUsername.value = item ? (item.username || '') : '';
-  if (el.vePassword) {
-    el.vePassword.value = item ? (item.password || '') : '';
-    el.vePassword.type = 'password';
-  }
-  if (el.btnVeEye) el.btnVeEye.textContent = '显示';
-  if (el.veNote) el.veNote.value = item ? (item.note || '') : '';
-  if (el.veFavorite) el.veFavorite.checked = Boolean(item && item.favorite);
+  if (el.veTitle) el.veTitle.value = item ? item.title || '' : '';
+  if (el.veCategory) el.veCategory.value = item ? vaultCatOf(item) : (VAULT_CATS.includes(vaultFilterCat) ? vaultFilterCat : '工作系统');
+  if (el.veUrl) el.veUrl.value = item ? item.url || '' : '';
+  if (el.veUsername) el.veUsername.value = item ? item.username || '' : '';
+  if (el.vePassword) el.vePassword.value = item ? item.password || '' : '';
+  setVaultPeek(el.vePassword, false);
+  renderVaultStrength(el.veStrength, el.vePassword ? el.vePassword.value : '');
+  if (el.veNote) el.veNote.value = item ? item.note || '' : '';
+  if (el.veFavorite) el.veFavorite.checked = item ? Boolean(item.favorite) : vaultFilterCat === 'FAV';
   el.vaultEntryModal.hidden = false;
   if (el.veTitle) el.veTitle.focus();
 }
 
 function closeVaultEntryModal() {
   vaultEditingId = null;
-  if (el.vePassword) {
-    el.vePassword.value = '';
-    el.vePassword.type = 'password';
-  }
+  if (el.vaultEntryForm) el.vaultEntryForm.reset();
+  setVaultPeek(el.vePassword, false);
+  renderVaultStrength(el.veStrength, '');
   if (el.vaultEntryModal) el.vaultEntryModal.hidden = true;
+}
+
+function openVaultPasswdModal() {
+  if (!el.vaultPasswdModal) return;
+  if (el.vaultPasswdForm) el.vaultPasswdForm.reset();
+  renderVaultStrength(el.vpStrength, '');
+  el.vaultPasswdModal.hidden = false;
+  if (el.vpOld) el.vpOld.focus();
+}
+
+function closeVaultPasswdModal() {
+  if (el.vaultPasswdForm) el.vaultPasswdForm.reset();
+  renderVaultStrength(el.vpStrength, '');
+  if (el.vaultPasswdModal) el.vaultPasswdModal.hidden = true;
+}
+
+async function pullVaultFromCloud() {
+  if (vaultBusy || !bridge.cloudSyncNow) return;
+  if (cloudState && !(cloudState.session && cloudState.session.loggedIn)) {
+    toast('先登录云同步账号（和手机端用同一个），再回来拉取');
+    switchView('cloud');
+    return;
+  }
+  vaultBusy = 'pull';
+  renderVaultView();
+  let res = null;
+  try {
+    res = await bridge.cloudSyncNow({ direction: 'pull', target: 'vault' });
+  } catch (_) {}
+  vaultBusy = '';
+  if (res && res.status) renderCloudStatus(res.status);
+  if (res && res.reloadedVault) {
+    await loadVaultStatus();
+    toast('已拉取云端密码本，输入主密码解锁');
+    return;
+  }
+  renderVaultView();
+  if (!res) toast('拉取失败');
+  else toast(res.ok ? res.summary || '云端没有更新的密码本' : res.error || '拉取失败');
 }
 
 function initPasswordVaultUi() {
@@ -5031,9 +5235,28 @@ function initPasswordVaultUi() {
     });
   }
 
+  document.querySelectorAll('[data-vault-peek]').forEach((btn) => {
+    btn.innerHTML = VAULT_ICONS.eye;
+    btn.addEventListener('click', () => {
+      const input = document.getElementById(btn.dataset.vaultPeek);
+      if (input) setVaultPeek(input, input.type === 'password');
+    });
+  });
+
+  if (el.vaultSetupPwd) {
+    el.vaultSetupPwd.addEventListener('input', () => renderVaultStrength(el.vaultSetupStrength, el.vaultSetupPwd.value));
+  }
+  if (el.vePassword) {
+    el.vePassword.addEventListener('input', () => renderVaultStrength(el.veStrength, el.vePassword.value));
+  }
+  if (el.vpNew) {
+    el.vpNew.addEventListener('input', () => renderVaultStrength(el.vpStrength, el.vpNew.value));
+  }
+
   if (el.vaultSetupForm) {
     el.vaultSetupForm.addEventListener('submit', async (event) => {
       event.preventDefault();
+      if (vaultBusy) return;
       const p1 = el.vaultSetupPwd ? el.vaultSetupPwd.value : '';
       const p2 = el.vaultSetupPwd2 ? el.vaultSetupPwd2.value : '';
       if (p1.length < 6) {
@@ -5044,16 +5267,28 @@ function initPasswordVaultUi() {
         toast('两次输入的主密码不一致');
         return;
       }
-      const res = await bridge.vaultInit(p1);
-      if (el.vaultSetupPwd) el.vaultSetupPwd.value = '';
-      if (el.vaultSetupPwd2) el.vaultSetupPwd2.value = '';
+      vaultBusy = 'setup';
+      renderVaultView();
+      let res = null;
+      try {
+        res = await bridge.vaultInit(p1);
+      } catch (_) {}
+      vaultBusy = '';
+      [el.vaultSetupPwd, el.vaultSetupPwd2].forEach((input) => {
+        if (!input) return;
+        input.value = '';
+        setVaultPeek(input, false);
+      });
+      renderVaultStrength(el.vaultSetupStrength, '');
       if (res && res.ok) {
         vaultStatus = res.status;
         vaultEntries = res.entries || [];
+        vaultRevealedIds.clear();
         renderVaultView();
-        toast('已创建并解锁零知识加密密码本');
+        toast('密码本已创建并解锁');
       } else {
         toast((res && res.error) || '创建失败');
+        loadVaultStatus();
       }
     });
   }
@@ -5061,18 +5296,31 @@ function initPasswordVaultUi() {
   if (el.vaultUnlockForm) {
     el.vaultUnlockForm.addEventListener('submit', async (event) => {
       event.preventDefault();
+      if (vaultBusy) return;
       const pwd = el.vaultUnlockPwd ? el.vaultUnlockPwd.value : '';
       if (!pwd) return;
-      const res = await bridge.vaultUnlock(pwd);
-      if (el.vaultUnlockPwd) el.vaultUnlockPwd.value = '';
+      vaultBusy = 'unlock';
+      renderVaultView();
+      let res = null;
+      try {
+        res = await bridge.vaultUnlock(pwd);
+      } catch (_) {}
+      vaultBusy = '';
+      if (el.vaultUnlockPwd) {
+        el.vaultUnlockPwd.value = '';
+        setVaultPeek(el.vaultUnlockPwd, false);
+      }
       if (res && res.ok) {
         vaultStatus = res.status;
         vaultEntries = res.entries || [];
         vaultRevealedIds.clear();
+        vaultFilterCat = 'ALL';
         renderVaultView();
         toast('密码本已解锁');
       } else {
+        renderVaultView();
         toast((res && res.error) || '主密码错误');
+        if (el.vaultUnlockPwd) el.vaultUnlockPwd.focus();
       }
     });
   }
@@ -5083,7 +5331,7 @@ function initPasswordVaultUi() {
       vaultStatus = (res && res.status) || { ...vaultStatus, unlocked: false };
       clearVaultMemory();
       renderVaultView();
-      toast('密码本已立即上锁');
+      toast('密码本已上锁');
     });
   }
 
@@ -5097,7 +5345,7 @@ function initPasswordVaultUi() {
       const res = await bridge.vaultSetAutoLock(mins);
       if (res && res.ok) {
         vaultStatus = res.status;
-        toast(`已设为 ${mins} 分钟空闲自动上锁`);
+        toast(`已设为空闲 ${mins} 分钟自动上锁`);
       }
     });
   }
@@ -5125,39 +5373,44 @@ function initPasswordVaultUi() {
   if (el.btnVaultImportInit) el.btnVaultImportInit.addEventListener('click', handleImport);
   if (el.btnVaultImportLock) el.btnVaultImportLock.addEventListener('click', handleImport);
 
-  const handlePullCloud = () => triggerCloudSync('pull');
-  if (el.btnVaultPullCloudInit) el.btnVaultPullCloudInit.addEventListener('click', handlePullCloud);
-  if (el.btnVaultPullCloud) el.btnVaultPullCloud.addEventListener('click', handlePullCloud);
+  if (el.btnVaultPullCloudInit) el.btnVaultPullCloudInit.addEventListener('click', pullVaultFromCloud);
+  if (el.btnVaultPullCloud) el.btnVaultPullCloud.addEventListener('click', pullVaultFromCloud);
 
-  if (el.btnVaultPasswd) {
-    el.btnVaultPasswd.addEventListener('click', () => {
-      if (el.vaultPasswdForm) el.vaultPasswdForm.reset();
-      if (el.vaultPasswdModal) el.vaultPasswdModal.hidden = false;
-      if (el.vpOld) el.vpOld.focus();
+  if (el.btnVaultPasswd) el.btnVaultPasswd.addEventListener('click', openVaultPasswdModal);
+  if (el.btnVpClose) el.btnVpClose.addEventListener('click', closeVaultPasswdModal);
+  if (el.btnVpCancel) el.btnVpCancel.addEventListener('click', closeVaultPasswdModal);
+  if (el.vaultPasswdModal) {
+    el.vaultPasswdModal.addEventListener('click', (event) => {
+      if (event.target === el.vaultPasswdModal) closeVaultPasswdModal();
     });
   }
-  const closePasswdModal = () => {
-    if (el.vaultPasswdForm) el.vaultPasswdForm.reset();
-    if (el.vaultPasswdModal) el.vaultPasswdModal.hidden = true;
-  };
-  if (el.btnVpClose) el.btnVpClose.addEventListener('click', closePasswdModal);
-  if (el.btnVpCancel) el.btnVpCancel.addEventListener('click', closePasswdModal);
 
   if (el.vaultPasswdForm) {
     el.vaultPasswdForm.addEventListener('submit', async (event) => {
       event.preventDefault();
+      const submitBtn = el.vaultPasswdForm.querySelector('button[type="submit"]');
+      if (submitBtn && submitBtn.disabled) return;
       const oldPassword = el.vpOld ? el.vpOld.value : '';
       const newPassword = el.vpNew ? el.vpNew.value : '';
       const newPassword2 = el.vpNew2 ? el.vpNew2.value : '';
+      if (newPassword.length < 6) {
+        toast('新主密码至少需要 6 位');
+        return;
+      }
       if (newPassword !== newPassword2) {
         toast('两次输入的新主密码不一致');
         return;
       }
-      const res = await bridge.vaultChangePassword({ oldPassword, newPassword });
+      setVaultBtnBusy(submitBtn, true, '正在重新加密…');
+      let res = null;
+      try {
+        res = await bridge.vaultChangePassword({ oldPassword, newPassword });
+      } catch (_) {}
+      setVaultBtnBusy(submitBtn, false);
       if (res && res.ok) {
         vaultStatus = res.status;
-        closePasswdModal();
-        toast('主密码已修改并重新加密全部条目');
+        closeVaultPasswdModal();
+        toast('主密码已修改，全部账号已重新加密');
       } else {
         toast((res && res.error) || '修改失败');
       }
@@ -5166,11 +5419,9 @@ function initPasswordVaultUi() {
 
   if (el.btnVeClose) el.btnVeClose.addEventListener('click', closeVaultEntryModal);
   if (el.btnVeCancel) el.btnVeCancel.addEventListener('click', closeVaultEntryModal);
-  if (el.btnVeEye && el.vePassword) {
-    el.btnVeEye.addEventListener('click', () => {
-      const showing = el.vePassword.type === 'text';
-      el.vePassword.type = showing ? 'password' : 'text';
-      el.btnVeEye.textContent = showing ? '显示' : '隐藏';
+  if (el.vaultEntryModal) {
+    el.vaultEntryModal.addEventListener('click', (event) => {
+      if (event.target === el.vaultEntryModal) closeVaultEntryModal();
     });
   }
   if (el.btnVeGen && el.vePassword) {
@@ -5178,9 +5429,9 @@ function initPasswordVaultUi() {
       const res = await bridge.vaultGeneratePassword({ length: 16, symbols: true });
       if (res && res.ok && res.password) {
         el.vePassword.value = res.password;
-        el.vePassword.type = 'text';
-        if (el.btnVeEye) el.btnVeEye.textContent = '隐藏';
-        toast('已生成 16 位强随机密码');
+        setVaultPeek(el.vePassword, true);
+        renderVaultStrength(el.veStrength, res.password);
+        toast('已生成 16 位随机强密码');
       }
     });
   }
@@ -5188,6 +5439,8 @@ function initPasswordVaultUi() {
   if (el.vaultEntryForm) {
     el.vaultEntryForm.addEventListener('submit', async (event) => {
       event.preventDefault();
+      const submitBtn = el.vaultEntryForm.querySelector('button[type="submit"]');
+      if (submitBtn && submitBtn.disabled) return;
       const payload = {
         id: vaultEditingId || undefined,
         title: el.veTitle ? el.veTitle.value.trim() : '',
@@ -5198,13 +5451,24 @@ function initPasswordVaultUi() {
         note: el.veNote ? el.veNote.value.trim() : '',
         favorite: Boolean(el.veFavorite && el.veFavorite.checked),
       };
-      const res = await bridge.vaultSaveEntry(payload);
+      if (!payload.title) {
+        toast('请填写平台 / 名称');
+        if (el.veTitle) el.veTitle.focus();
+        return;
+      }
+      const isEdit = Boolean(vaultEditingId);
+      if (submitBtn) submitBtn.disabled = true;
+      let res = null;
+      try {
+        res = await bridge.vaultSaveEntry(payload);
+      } catch (_) {}
+      if (submitBtn) submitBtn.disabled = false;
       if (res && res.ok) {
         vaultStatus = res.status;
         vaultEntries = res.entries || [];
         closeVaultEntryModal();
         renderVaultView();
-        toast('已加密保存');
+        toast(isEdit ? '已更新并重新加密' : '已加密保存');
       } else {
         toast((res && res.error) || '保存失败');
       }
@@ -5219,15 +5483,16 @@ function initPasswordVaultUi() {
       const btn = event.target.closest('[data-vault-cat]');
       if (!btn) return;
       vaultFilterCat = btn.dataset.vaultCat || 'ALL';
-      el.vaultCats.querySelectorAll('[data-vault-cat]').forEach((node) => {
-        node.classList.toggle('is-on', node === btn);
-      });
       renderVaultEntries();
     });
   }
 
   if (el.vaultList) {
     el.vaultList.addEventListener('click', async (event) => {
+      if (event.target.closest('[data-vault-new]')) {
+        openVaultEntryModal(null);
+        return;
+      }
       const favBtn = event.target.closest('[data-ve-fav]');
       if (favBtn) {
         const item = vaultEntries.find((e) => e.id === favBtn.dataset.veFav);
@@ -5248,29 +5513,31 @@ function initPasswordVaultUi() {
         renderVaultEntries();
         return;
       }
-      const copyUserBtn = event.target.closest('[data-ve-copy-user]');
-      if (copyUserBtn) {
-        const item = vaultEntries.find((e) => e.id === copyUserBtn.dataset.veCopyUser);
-        if (item && item.username) {
-          await bridge.vaultCopySecret(item.username);
-          toast('账号已复制（20 秒后自动清空剪贴板）');
+      const copyBtn = event.target.closest('[data-ve-copy-user], [data-ve-copy-pwd]');
+      if (copyBtn) {
+        const isPwd = copyBtn.hasAttribute('data-ve-copy-pwd');
+        const item = vaultEntries.find((e) => e.id === (isPwd ? copyBtn.dataset.veCopyPwd : copyBtn.dataset.veCopyUser));
+        const text = item ? (isPwd ? item.password : item.username) : '';
+        if (!text) return;
+        const res = await bridge.vaultCopySecret(text);
+        if (!res || !res.ok) {
+          toast((res && res.error) || '复制失败');
+          return;
         }
-        return;
-      }
-      const copyPwdBtn = event.target.closest('[data-ve-copy-pwd]');
-      if (copyPwdBtn) {
-        const item = vaultEntries.find((e) => e.id === copyPwdBtn.dataset.veCopyPwd);
-        if (item && item.password) {
-          await bridge.vaultCopySecret(item.password);
-          toast('密码已复制（20 秒后自动清空剪贴板）');
-        }
+        copyBtn.innerHTML = VAULT_ICONS.check;
+        copyBtn.classList.add('is-done');
+        setTimeout(() => {
+          if (!copyBtn.isConnected) return;
+          copyBtn.innerHTML = VAULT_ICONS.copy;
+          copyBtn.classList.remove('is-done');
+        }, 1500);
+        toast(`${isPwd ? '密码' : '账号'}已复制，${res.clearAfterSec || 20} 秒后自动清空剪贴板`);
         return;
       }
       const openBtn = event.target.closest('[data-ve-open]');
       if (openBtn) {
-        const rawUrl = String(openBtn.dataset.veOpen || '').trim();
-        const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
-        if (bridge.openExternal) bridge.openExternal(url);
+        const url = vaultNormUrl(openBtn.dataset.veOpen);
+        if (url && bridge.openExternal) bridge.openExternal(url);
         return;
       }
       const editBtn = event.target.closest('[data-ve-edit]');
@@ -5283,7 +5550,7 @@ function initPasswordVaultUi() {
       if (delBtn) {
         const item = vaultEntries.find((e) => e.id === delBtn.dataset.veDel);
         if (!item) return;
-        if (!window.confirm(`确定删除「${item.title}」的账号记录吗？`)) return;
+        if (!window.confirm(`确定删除「${item.title}」吗？删除后无法恢复。`)) return;
         const res = await bridge.vaultDeleteEntry(item.id);
         if (res && res.ok) {
           vaultStatus = res.status;

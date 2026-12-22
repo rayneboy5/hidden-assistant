@@ -512,9 +512,9 @@ function createCloudSync(options) {
     const isVaultEmpty = (env) => !env || (Number(env.entryCount) || 0) === 0;
 
     if (direction === 'pull') {
-      if (!remoteEnv) return { detail: '', reloadedVault: false };
+      if (!remoteEnv) return { detail: '密码本: 云端还没有密码本', reloadedVault: false };
       if (localEnv && hashEnv(localEnv) === hashEnv(remoteEnv)) {
-        return { detail: '', reloadedVault: false };
+        return { detail: '密码本: 已是最新', reloadedVault: false };
       }
       if (isVaultEmpty(remoteEnv) && !isVaultEmpty(localEnv)) {
         return {
@@ -599,20 +599,27 @@ function createCloudSync(options) {
       passphrase: secrets.e2eePassphrase,
     };
 
+    // target 'vault'：只同步密码本密文（密码本页的「从云端拉取」），不碰看板和工作台
+    const vaultOnly = target === 'vault';
     const canSupabase =
-      (target === 'all' || target === 'supabase') &&
+      (target === 'all' || target === 'supabase' || vaultOnly) &&
       Boolean(raw.session.user && secrets.accessToken && raw.supabase.url && secrets.supabaseAnonKey);
     const canWebdav =
       (target === 'all' || target === 'webdav') &&
       Boolean(raw.webdav.enabled && raw.webdav.url && raw.webdav.username && secrets.webdavPassword);
 
+    if (vaultOnly && !canSupabase) {
+      return { ok: false, error: '密码本通过云同步账号同步，请先在「云同步」页登录' };
+    }
+    if (vaultOnly && raw.scopes && raw.scopes.vault === false) {
+      return { ok: false, error: '云同步设置里没有勾选「密码本」' };
+    }
     if (!canSupabase && !canWebdav) {
       return { ok: false, error: '尚未配置可用的云同步渠道（请先登录 Supabase 账号或启用并配置网盘 WebDAV）' };
     }
 
-    if (e2ee.enabled && !e2ee.passphrase) {
-      return { ok: false, error: '已开启端到端加密，请先设置加密口令' };
-    }
+    // 密码本本身就是密文，缺端到端加密口令只挡看板/工作台快照和网盘
+    const e2eeError = e2ee.enabled && !e2ee.passphrase ? '已开启端到端加密，请先设置加密口令' : '';
 
     syncing = true;
     emit();
@@ -625,15 +632,13 @@ function createCloudSync(options) {
     let reloadedVault = false;
 
     try {
-      if (canSupabase) {
+      if (canSupabase && !vaultOnly) {
         try {
+          if (e2eeError) throw new Error(e2eeError);
           const sbRes = await syncSupabaseSnapshot({ direction, e2ee, scopes: raw.scopes });
           details.push(sbRes.detail);
           if (sbRes.reloadedKanban) reloadedKanban = true;
           if (sbRes.reloadedState) reloadedState = true;
-          const vtRes = await syncSupabaseVault({ direction, scopes: raw.scopes });
-          if (vtRes.detail) details.push(vtRes.detail);
-          if (vtRes.reloadedVault) reloadedVault = true;
         } catch (err) {
           const msg = `Supabase 同步失败：${(err && err.message) || '未知错误'}`;
           errors.push(msg);
@@ -641,8 +646,22 @@ function createCloudSync(options) {
         }
       }
 
+      // 主快照失败（口令不对、云端格式异常等）不能连带密码本不同步
+      if (canSupabase) {
+        try {
+          const vtRes = await syncSupabaseVault({ direction, scopes: raw.scopes });
+          if (vtRes.detail) details.push(vtRes.detail);
+          if (vtRes.reloadedVault) reloadedVault = true;
+        } catch (err) {
+          const msg = `密码本同步失败：${(err && err.message) || '未知错误'}`;
+          errors.push(msg);
+          details.push(msg);
+        }
+      }
+
       if (canWebdav) {
         try {
+          if (e2eeError) throw new Error(e2eeError);
           const davRes = await webdavApi.syncWithWebdav({
             cfg: {
               url: raw.webdav.url,

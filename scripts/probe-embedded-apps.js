@@ -555,6 +555,7 @@ app.whenReady().then(async () => {
       6000
     );
     check('主进程是旧版时提示重开（不误报「还没同步」）', String(staleNotice).includes('重开'), staleNotice);
+  } catch (err) {
     check('探针本身没出异常', false, err && err.stack ? err.stack.split('\n').slice(0, 4).join(' | ') : String(err));
   } finally {
     const failed = results.filter((item) => !item.ok).length;
