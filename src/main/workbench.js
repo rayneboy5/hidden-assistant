@@ -306,12 +306,33 @@ function createWorkbench(options) {
 
     // 允许工作台窗口（摄像头人脸识别）和内置应用（英语跟读麦克风）申请媒体/剪贴板权限
     const ses = win.webContents.session;
-    if (ses && typeof ses.setPermissionRequestHandler === 'function') {
-      ses.setPermissionRequestHandler((webContents, permission, callback) => {
-        const url = String((webContents && webContents.getURL && webContents.getURL()) || '');
-        const trusted = url.startsWith('file://') || url.startsWith('saint-app://');
+    const isTrustedMediaOrigin = (urlStr) => {
+      const u = String(urlStr || '');
+      return u.startsWith('file://') || u.startsWith('saint-app://');
+    };
+    if (ses && typeof ses.setPermissionCheckHandler === 'function') {
+      ses.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+        const url = requestingOrigin || String((webContents && webContents.getURL && webContents.getURL()) || '');
         if (
-          trusted &&
+          isTrustedMediaOrigin(url) &&
+          (permission === 'media' ||
+            permission === 'mediaKeySystem' ||
+            permission === 'clipboard-read' ||
+            permission === 'clipboard-sanitized-write' ||
+            permission === 'notifications')
+        ) {
+          return true;
+        }
+        return false;
+      });
+    }
+    if (ses && typeof ses.setPermissionRequestHandler === 'function') {
+      ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
+        const url =
+          (details && details.requestingUrl) ||
+          String((webContents && webContents.getURL && webContents.getURL()) || '');
+        if (
+          isTrustedMediaOrigin(url) &&
           (permission === 'media' ||
             permission === 'mediaKeySystem' ||
             permission === 'clipboard-read' ||

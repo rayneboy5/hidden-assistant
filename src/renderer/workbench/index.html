@@ -972,6 +972,10 @@
                       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M20 8V6a2 2 0 0 0-2-2h-2M4 16v2a2 2 0 0 0 2 2h2M20 16v2a2 2 0 0 1-2 2h-2M9 10v1M15 10v1M9 15c.9 1 1.9 1.5 3 1.5s2.1-.5 3-1.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
                     </div>
                   </div>
+                  <div class="vault-face-cam-bar" id="vault-face-cam-bar" hidden>
+                    <span>摄像头</span>
+                    <select class="setting-select" id="vault-face-cam-select"></select>
+                  </div>
                   <p class="vault-face-status" id="vault-face-status">准备打开摄像头…</p>
                   <div class="vault-face-dl" id="vault-face-dl" hidden>
                     <div class="vault-face-dl-track"><div class="vault-face-dl-fill" id="vault-face-dl-bar" style="width:0%"></div></div>
@@ -1578,7 +1582,7 @@
         </button>
       </header>
       <div class="wb-modal-body">
-        <div class="vault-face-model-bar">
+        <div class="vault-face-model-bar" id="vf-model-bar">
           <span id="vf-model-tip">离线识别模型状态检测中…</span>
           <button class="ghost-btn" id="btn-vf-download-model" type="button" hidden>下载模型（约 4.2MB）</button>
         </div>
@@ -1615,6 +1619,10 @@
         <div class="vault-face-enroll-stage" id="vf-enroll-stage" hidden>
           <div class="vault-face-ring is-scanning" id="vf-enroll-ring">
             <video class="vault-face-video" id="vf-enroll-video" autoplay playsinline muted></video>
+          </div>
+          <div class="vault-face-cam-bar" id="vf-enroll-cam-bar" hidden>
+            <span>摄像头</span>
+            <select class="setting-select" id="vf-enroll-cam-select"></select>
           </div>
           <div class="vault-face-dots" id="vf-enroll-dots">
             <i data-dot="0"></i><i data-dot="1"></i><i data-dot="2"></i>

@@ -9,7 +9,7 @@
  *   - Schema v3：任务看板与项目默认解耦，仅显式勾选「联动项目」才关联
  */
 
-const APP_VERSION = '2.5.0';
+const APP_VERSION = '2.5.1';
 const GITHUB_REPO = 'rayneboy5/hidden-assistant';
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -2647,6 +2647,8 @@ function stopMobileFaceFlows() {
   if (ring) ring.classList.remove('is-scanning', 'is-ok', 'is-err');
   const stage = $('#m-vb-enroll-stage');
   if (stage) stage.hidden = true;
+  const slotsBox = $('#m-vb-slots');
+  if (slotsBox) slotsBox.hidden = false;
 }
 
 function setMvBioText(sel, text, tone = '') {
@@ -3004,6 +3006,8 @@ async function startMobileFaceEnroll(slotId) {
 
   try {
     if (!mvFaceModelsReady && dlBox) dlBox.hidden = false;
+    const slotsBox = $('#m-vb-slots');
+    if (slotsBox) slotsBox.hidden = true;
     if (stage) stage.hidden = false;
     renderMvEnrollDots(0);
     setMvBioText('#m-vb-enroll-status', mvFaceModelsReady ? '正在打开前置摄像头…' : '首次录入正在下载离线人脸模型…');
@@ -3058,14 +3062,13 @@ async function startMobileFaceEnroll(slotId) {
     };
     mvBio.faces = [...mvBio.faces.filter((s) => s.id !== slotId), nextSlot].sort((a, b) => a.id.localeCompare(b.id));
     saveMvBioMeta();
-    if (stage) stage.hidden = true;
+    stopMobileFaceFlows();
     renderMobileBioUi();
     toast(`已录入「${slotName}」，下次可直接刷脸解锁`);
   } catch (err) {
     if (runId !== mvFaceRunId) return;
-    window.MobileFaceAuth.stopCamera(videoEl);
+    stopMobileFaceFlows();
     if (dlBox) dlBox.hidden = true;
-    if (stage) stage.hidden = true;
     toast((err && err.message) || '人脸录入失败');
   } finally {
     if (runId === mvFaceRunId) mvBioBusy = false;

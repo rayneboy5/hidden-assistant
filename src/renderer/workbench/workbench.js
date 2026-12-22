@@ -342,6 +342,8 @@ const el = {
   vaultFaceRing: $('#vault-face-ring'),
   vaultFaceVideo: $('#vault-face-video'),
   vaultFacePlaceholder: $('#vault-face-placeholder'),
+  vaultFaceCamBar: $('#vault-face-cam-bar'),
+  vaultFaceCamSelect: $('#vault-face-cam-select'),
   vaultFaceStatus: $('#vault-face-status'),
   vaultFaceDl: $('#vault-face-dl'),
   vaultFaceDlBar: $('#vault-face-dl-bar'),
@@ -357,6 +359,7 @@ const el = {
   btnVaultFaceManage: $('#btn-vault-face-manage'),
   vaultFaceModal: $('#vault-face-modal'),
   btnVfClose: $('#btn-vf-close'),
+  vfModelBar: $('#vf-model-bar'),
   vfModelTip: $('#vf-model-tip'),
   btnVfDownloadModel: $('#btn-vf-download-model'),
   vfEnrollDl: $('#vf-enroll-dl'),
@@ -366,6 +369,8 @@ const el = {
   vfEnrollStage: $('#vf-enroll-stage'),
   vfEnrollRing: $('#vf-enroll-ring'),
   vfEnrollVideo: $('#vf-enroll-video'),
+  vfEnrollCamBar: $('#vf-enroll-cam-bar'),
+  vfEnrollCamSelect: $('#vf-enroll-cam-select'),
   vfEnrollDots: $('#vf-enroll-dots'),
   vfEnrollStatus: $('#vf-enroll-status'),
   btnVfCancelEnroll: $('#btn-vf-cancel-enroll'),
@@ -5067,10 +5072,43 @@ let vaultFaceModels = { ready: false, readyFiles: 0, totalFiles: 7 };
 let vaultUnlockMode = localStorage.getItem(DESKTOP_FACE_MODE_KEY) === 'face' ? 'face' : 'password';
 let desktopFaceRunId = 0;
 let desktopFaceBusy = false;
+let desktopFaceEnrollingSlot = '';
+
+function populateDesktopCameraSelect(barEl, selectEl, cameras, activeId) {
+  if (!barEl || !selectEl) return;
+  const list = Array.isArray(cameras) ? cameras : [];
+  if (!list.length) {
+    barEl.hidden = true;
+    return;
+  }
+  barEl.hidden = false;
+  selectEl.innerHTML = list
+    .map((c) => {
+      const tag = c.isVirtual ? '（虚拟）' : '';
+      return `<option value="${escapeHtml(c.deviceId)}">${escapeHtml(c.label)}${tag}</option>`;
+    })
+    .join('');
+  if (activeId && list.some((c) => c.deviceId === activeId)) {
+    selectEl.value = activeId;
+  }
+}
+
+function formatDesktopCameraIssue(det, camInfo) {
+  const name = (det && det.label) || (camInfo && camInfo.label) || '当前摄像头';
+  const dim = det && det.width ? `（${det.width}×${det.height}）` : '';
+  if (det && det.reason === 'no-video-frames') {
+    return `摄像头「${name}」没有输出画面：可在上方切换其他摄像头，或检查是否被其他软件占用`;
+  }
+  if (det && det.reason === 'black-frame') {
+    return `摄像头「${name}」${dim}当前画面全黑：请切换上方摄像头，或检查笔记本物理隐私拨片 / 小米电脑管家摄像头隐私保护`;
+  }
+  return '未检测到清晰正脸，请面对摄像头并确保光线充足';
+}
 
 function stopDesktopFaceFlows() {
   desktopFaceRunId += 1;
   desktopFaceBusy = false;
+  desktopFaceEnrollingSlot = '';
   if (window.SaintFaceAuth) {
     window.SaintFaceAuth.stopCamera(el.vaultFaceVideo);
     window.SaintFaceAuth.stopCamera(el.vfEnrollVideo);
@@ -5078,6 +5116,8 @@ function stopDesktopFaceFlows() {
   if (el.vaultFacePlaceholder) el.vaultFacePlaceholder.hidden = false;
   if (el.vaultFaceRing) el.vaultFaceRing.classList.remove('is-scanning', 'is-ok', 'is-err');
   if (el.vfEnrollStage) el.vfEnrollStage.hidden = true;
+  if (el.vfSlotsList) el.vfSlotsList.hidden = false;
+  if (el.vfModelBar) el.vfModelBar.hidden = false;
 }
 
 function setDesktopFaceStatusText(node, text, tone = '') {
@@ -5176,7 +5216,7 @@ async function ensureDesktopFaceModelsReady(dlBoxEl) {
   }
 }
 
-async function startDesktopFaceUnlock() {
+async function startDesktopFaceUnlock(overrideDeviceId = '') {
   stopDesktopFaceFlows();
   if (!vaultStatus || !vaultStatus.initialized || vaultStatus.unlocked) return;
   if (vaultUnlockMode !== 'face' || currentScene() !== 'vault') return;
@@ -5201,16 +5241,28 @@ async function startDesktopFaceUnlock() {
     }
     setDesktopFaceStatusText(el.vaultFaceStatus, '正在打开摄像头并加载本地模型…');
     if (el.vaultFaceRing) el.vaultFaceRing.classList.add('is-scanning');
-    await Promise.all([
-      window.SaintFaceAuth.startCamera(el.vaultFaceVideo),
+    const [camInfo] = await Promise.all([
+      window.SaintFaceAuth.startCamera(el.vaultFaceVideo, {
+        deviceId: overrideDeviceId,
+        autoSkipBlack: !overrideDeviceId,
+      }),
       window.SaintFaceAuth.ensureLoaded(),
     ]);
     if (runId !== desktopFaceRunId) {
       window.SaintFaceAuth.stopCamera(el.vaultFaceVideo);
       return;
     }
+    populateDesktopCameraSelect(el.vaultFaceCamBar, el.vaultFaceCamSelect, camInfo.cameras, camInfo.deviceId);
     if (el.vaultFacePlaceholder) el.vaultFacePlaceholder.hidden = true;
-    setDesktopFaceStatusText(el.vaultFaceStatus, '请正对摄像头，正在快速识别…');
+    if (camInfo.isBlack) {
+      setDesktopFaceStatusText(
+        el.vaultFaceStatus,
+        formatDesktopCameraIssue({ reason: camInfo.hasFrames ? 'black-frame' : 'no-video-frames', label: camInfo.label, width: camInfo.width, height: camInfo.height }, camInfo),
+        'err'
+      );
+    } else {
+      setDesktopFaceStatusText(el.vaultFaceStatus, `已打开「${camInfo.label}」，请正对摄像头…`);
+    }
 
     const started = Date.now();
     const timeoutMs = 20000;
@@ -5220,8 +5272,9 @@ async function startDesktopFaceUnlock() {
       if (runId !== desktopFaceRunId) return;
       if (!det.ok) {
         prevVec = null;
-        setDesktopFaceStatusText(el.vaultFaceStatus, '未检测到清晰人脸，请正对摄像头并保持光线充足');
-        await new Promise((r) => setTimeout(r, 220));
+        const isCamErr = det.reason === 'black-frame' || det.reason === 'no-video-frames';
+        setDesktopFaceStatusText(el.vaultFaceStatus, formatDesktopCameraIssue(det, camInfo), isCamErr ? 'err' : '');
+        await new Promise((r) => setTimeout(r, isCamErr ? 420 : 220));
         continue;
       }
       if (!prevVec) {
@@ -5321,7 +5374,7 @@ function renderEnrollDots(count) {
   });
 }
 
-async function startDesktopFaceEnroll(slotId) {
+async function startDesktopFaceEnroll(slotId, overrideDeviceId = '') {
   stopDesktopFaceFlows();
   if (!vaultStatus || !vaultStatus.unlocked) {
     toast('请先解锁密码本后再录入人脸');
@@ -5329,6 +5382,7 @@ async function startDesktopFaceEnroll(slotId) {
   }
   const runId = ++desktopFaceRunId;
   desktopFaceBusy = true;
+  desktopFaceEnrollingSlot = slotId;
   const nameInput = document.getElementById(`vf-name-${slotId}`);
   const slotName = (nameInput && nameInput.value.trim()) || (slotId === 'slot1' ? '本人' : '备用人脸');
   try {
@@ -5337,27 +5391,42 @@ async function startDesktopFaceEnroll(slotId) {
       await ensureDesktopFaceModelsReady(el.vfEnrollDl);
       if (runId !== desktopFaceRunId) return;
     }
+    if (el.vfSlotsList) el.vfSlotsList.hidden = true;
+    if (el.vfModelBar) el.vfModelBar.hidden = true;
     if (el.vfEnrollStage) el.vfEnrollStage.hidden = false;
     renderEnrollDots(0);
-    setDesktopFaceStatusText(el.vfEnrollStatus, '正在打开摄像头并初始化模型…');
-    await Promise.all([
-      window.SaintFaceAuth.startCamera(el.vfEnrollVideo),
+    setDesktopFaceStatusText(el.vfEnrollStatus, '正在打开物理摄像头并初始化模型…');
+    const [camInfo] = await Promise.all([
+      window.SaintFaceAuth.startCamera(el.vfEnrollVideo, {
+        deviceId: overrideDeviceId,
+        autoSkipBlack: !overrideDeviceId,
+      }),
       window.SaintFaceAuth.ensureLoaded(),
     ]);
     if (runId !== desktopFaceRunId) {
       window.SaintFaceAuth.stopCamera(el.vfEnrollVideo);
       return;
     }
-    setDesktopFaceStatusText(el.vfEnrollStatus, `正在录入「${slotName}」：请正对摄像头保持不动…`);
+    populateDesktopCameraSelect(el.vfEnrollCamBar, el.vfEnrollCamSelect, camInfo.cameras, camInfo.deviceId);
+    if (camInfo.isBlack) {
+      setDesktopFaceStatusText(
+        el.vfEnrollStatus,
+        formatDesktopCameraIssue({ reason: camInfo.hasFrames ? 'black-frame' : 'no-video-frames', label: camInfo.label, width: camInfo.width, height: camInfo.height }, camInfo),
+        'err'
+      );
+    } else {
+      setDesktopFaceStatusText(el.vfEnrollStatus, `已打开「${camInfo.label}」· 正在录入「${slotName}」，请正对镜头…`);
+    }
 
     const samples = [];
-    const deadline = Date.now() + 25000;
+    const deadline = Date.now() + 30000;
     while (runId === desktopFaceRunId && samples.length < 3 && Date.now() < deadline) {
       const det = await window.SaintFaceAuth.detectDescriptor(el.vfEnrollVideo, { scoreThreshold: 0.58 });
       if (runId !== desktopFaceRunId) return;
       if (!det.ok) {
-        setDesktopFaceStatusText(el.vfEnrollStatus, '未检测到清晰正脸，请面对摄像头并确保光线充足');
-        await new Promise((r) => setTimeout(r, 260));
+        const isCamErr = det.reason === 'black-frame' || det.reason === 'no-video-frames';
+        setDesktopFaceStatusText(el.vfEnrollStatus, formatDesktopCameraIssue(det, camInfo), isCamErr ? 'err' : '');
+        await new Promise((r) => setTimeout(r, isCamErr ? 450 : 260));
         continue;
       }
       if (samples.length > 0 && window.SaintFaceAuth.euclidean(samples[0], det.descriptor) > 0.42) {
@@ -5367,27 +5436,26 @@ async function startDesktopFaceEnroll(slotId) {
       }
       samples.push(det.descriptor);
       renderEnrollDots(samples.length);
-      setDesktopFaceStatusText(el.vfEnrollStatus, `已采集 ${samples.length} / 3 帧，请稍候…`);
+      setDesktopFaceStatusText(el.vfEnrollStatus, `已采集 ${samples.length} / 3 帧，请稍候…`, 'ok');
       await new Promise((r) => setTimeout(r, 340));
     }
 
     if (runId !== desktopFaceRunId) return;
     window.SaintFaceAuth.stopCamera(el.vfEnrollVideo);
     if (samples.length < 3) {
-      throw new Error('录入超时，未能采集到足够清晰的人脸画面，请重试');
+      throw new Error('录入超时：未能采集到清晰画面，请确认摄像头已正常出图后重试');
     }
 
     const avg = window.SaintFaceAuth.averageDescriptors(samples);
     const res = await bridge.vaultFaceEnroll({ slotId, name: slotName, descriptor: avg });
     if (!res || !res.ok) throw new Error((res && res.error) || '保存人脸失败');
     vaultFaceStatus = res.faceStatus || vaultFaceStatus;
-    if (el.vfEnrollStage) el.vfEnrollStage.hidden = true;
+    stopDesktopFaceFlows();
     renderDesktopFaceUi();
     toast(`已录入「${slotName}」，下次锁定可直接刷脸解锁`);
   } catch (err) {
     if (runId !== desktopFaceRunId) return;
-    window.SaintFaceAuth.stopCamera(el.vfEnrollVideo);
-    if (el.vfEnrollStage) el.vfEnrollStage.hidden = true;
+    stopDesktopFaceFlows();
     toast((err && err.message) || '人脸录入失败');
   } finally {
     if (runId === desktopFaceRunId) desktopFaceBusy = false;
@@ -5719,6 +5787,20 @@ function initPasswordVaultUi() {
   }
   if (el.btnVaultFaceRetry) {
     el.btnVaultFaceRetry.addEventListener('click', () => startDesktopFaceUnlock());
+  }
+  if (el.vaultFaceCamSelect) {
+    el.vaultFaceCamSelect.addEventListener('change', () => {
+      const id = el.vaultFaceCamSelect.value;
+      if (window.SaintFaceAuth) window.SaintFaceAuth.setSavedCameraId(id);
+      startDesktopFaceUnlock(id);
+    });
+  }
+  if (el.vfEnrollCamSelect) {
+    el.vfEnrollCamSelect.addEventListener('change', () => {
+      const id = el.vfEnrollCamSelect.value;
+      if (window.SaintFaceAuth) window.SaintFaceAuth.setSavedCameraId(id);
+      if (desktopFaceEnrollingSlot) startDesktopFaceEnroll(desktopFaceEnrollingSlot, id);
+    });
   }
   if (el.btnVaultFaceToPwd) {
     el.btnVaultFaceToPwd.addEventListener('click', () => setDesktopUnlockMode('password', false));

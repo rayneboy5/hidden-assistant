@@ -3,17 +3,25 @@
 /**
  * 桌面端离线人脸识别引擎封装（基于主进程缓存的 saint-face://models/...）。
  *
- * 边界：
+ * 边界与增强：
  *   - 绝不向互联网发请求；首次下载全部由主进程 face-models.js 完成并落盘缓存。
+ *   - 自动识别并优先选用真实物理摄像头，自动避开 Xiaomi Virtual Camera / OBS Virtual Camera / IR 等虚拟摄像头。
+ *   - 画面全黑或无帧输出时自动故障转移到下一个可用摄像头，并暴露摄像头列表供用户手动切换。
  *   - 只输出 128 维归一化特征向量（不保存、不上传任何原始照片）。
- *   - 任何时候切换页面、上锁或关闭弹窗，必须立即 stopCamera 释放摄像头占用。
  */
 (function initSaintFaceAuth(global) {
   const BASE_URI = 'saint-face://models';
+  const CAM_PREF_KEY = 'ha.desktop.face.cameraId';
+  const VIRTUAL_RE = /virtual|obs\b|snap\s*cam|manycam|droidcam|iriun|epoccam|ndi|screen|capture|infrared|\bir\b|dummy|fake|camo/i;
+  const REAL_CAM_RE = /webcam|usb|integrated|hd|fhd|camera|front|built-in|logi|xiaomi|lenovo|hp|dell|asus/i;
+
   let scriptPromise = null;
   let modelsPromise = null;
   let activeStream = null;
   let activeVideo = null;
+  let activeDeviceId = '';
+  let activeLabel = '';
+  let probeCanvas = null;
 
   function loadFaceApiScript() {
     if (global.faceapi && global.faceapi.nets) return Promise.resolve(global.faceapi);
@@ -67,15 +75,66 @@
     return modelsPromise;
   }
 
+  function isVirtualCamera(label) {
+    return VIRTUAL_RE.test(String(label || ''));
+  }
+
+  function scoreCamera(dev, preferredId) {
+    const label = String((dev && dev.label) || '');
+    let score = 0;
+    if (preferredId && dev && dev.deviceId === preferredId) score += 200;
+    if (isVirtualCamera(label)) score -= 120;
+    else if (REAL_CAM_RE.test(label)) score += 60;
+    return score;
+  }
+
+  function getSavedCameraId() {
+    try {
+      return localStorage.getItem(CAM_PREF_KEY) || '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function setSavedCameraId(id) {
+    try {
+      if (id) localStorage.setItem(CAM_PREF_KEY, String(id));
+      else localStorage.removeItem(CAM_PREF_KEY);
+    } catch (_) {}
+  }
+
+  async function listCameras() {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+      return [];
+    }
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const preferred = getSavedCameraId();
+    return devs
+      .filter((d) => d && d.kind === 'videoinput')
+      .map((d, idx) => ({
+        deviceId: d.deviceId,
+        label: d.label || `摄像头 ${idx + 1}`,
+        isVirtual: isVirtualCamera(d.label),
+      }))
+      .sort((a, b) => scoreCamera(b, preferred) - scoreCamera(a, preferred));
+  }
+
+  function stopStreamOnly(stream) {
+    if (!stream) return;
+    try {
+      stream.getTracks().forEach((t) => {
+        try { t.stop(); } catch (_) {}
+      });
+    } catch (_) {}
+  }
+
   function stopCamera(videoEl) {
     if (activeStream) {
-      try {
-        activeStream.getTracks().forEach((t) => {
-          try { t.stop(); } catch (_) {}
-        });
-      } catch (_) {}
+      stopStreamOnly(activeStream);
       activeStream = null;
     }
+    activeDeviceId = '';
+    activeLabel = '';
     const targets = [activeVideo, videoEl].filter(Boolean);
     for (const v of targets) {
       try {
@@ -86,54 +145,208 @@
     activeVideo = null;
   }
 
-  async function startCamera(videoEl) {
+  function mapMediaError(err) {
+    const name = err && err.name ? err.name : '';
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return new Error('未检测到可用摄像头，请确认摄像头已连接或改用主密码解锁');
+    }
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      return new Error('未获得摄像头权限，请在 Windows「设置 → 隐私和安全性 → 相机」中允许桌面应用访问相机');
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return new Error('摄像头正被其他软件占用或硬件故障，请先关闭占用程序');
+    }
+    return new Error(`无法打开摄像头：${(err && err.message) || name || '未知错误'}`);
+  }
+
+  async function openRawStream(deviceId) {
+    const variants = deviceId
+      ? [
+          { video: { deviceId: { exact: deviceId }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+          { video: { deviceId: { exact: deviceId } }, audio: false },
+        ]
+      : [
+          { video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+          { video: true, audio: false },
+        ];
+    let lastErr = null;
+    for (const constraints of variants) {
+      try {
+        return await navigator.mediaDevices.getUserMedia(constraints);
+      } catch (err) {
+        lastErr = err;
+        const name = err && err.name ? err.name : '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') break;
+      }
+    }
+    throw mapMediaError(lastErr);
+  }
+
+  async function attachAndWaitVideo(videoEl, stream, timeoutMs = 3200) {
+    videoEl.srcObject = stream;
+    videoEl.muted = true;
+    videoEl.playsInline = true;
+    try {
+      await videoEl.play();
+    } catch (_) {}
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+        return true;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    return videoEl.readyState >= 2 && videoEl.videoWidth > 0;
+  }
+
+  function measureFrameBrightness(videoEl) {
+    if (!videoEl || videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) {
+      return { ready: false, max: 0, avg: 0 };
+    }
+    if (!probeCanvas) {
+      probeCanvas = document.createElement('canvas');
+      probeCanvas.width = 32;
+      probeCanvas.height = 24;
+    }
+    const ctx = probeCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return { ready: true, max: 255, avg: 128 };
+    try {
+      ctx.drawImage(videoEl, 0, 0, 32, 24);
+      const data = ctx.getImageData(0, 0, 32, 24).data;
+      let max = 0;
+      let sum = 0;
+      const count = 32 * 24;
+      for (let i = 0; i < data.length; i += 4) {
+        const lum = Math.max(data[i], data[i + 1], data[i + 2]);
+        if (lum > max) max = lum;
+        sum += lum;
+      }
+      return { ready: true, max, avg: sum / count };
+    } catch (_) {
+      return { ready: true, max: 255, avg: 128 };
+    }
+  }
+
+  async function waitForLitFrame(videoEl, waitMs = 950) {
+    const deadline = Date.now() + waitMs;
+    let last = { ready: false, max: 0, avg: 0 };
+    while (Date.now() < deadline) {
+      last = measureFrameBrightness(videoEl);
+      if (last.ready && last.max >= 10) return { lit: true, ...last };
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    return { lit: Boolean(last.ready && last.max >= 10), ...last };
+  }
+
+  async function startCamera(videoEl, opts = {}) {
     if (!videoEl) throw new Error('缺少视频预览容器');
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       throw new Error('当前环境不支持调用摄像头');
     }
     stopCamera(videoEl);
-    let stream = null;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: 480 },
-          height: { ideal: 360 },
-        },
-        audio: false,
-      });
-    } catch (err) {
-      const name = err && err.name ? err.name : '';
-      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-        throw new Error('未检测到可用摄像头，请插入摄像头或使用主密码解锁');
+
+    const requestedId = String(opts.deviceId || '').trim();
+    const autoSkipBlack = opts.autoSkipBlack !== false && !requestedId;
+
+    let cameras = await listCameras();
+    // 若系统在首次授权前隐藏了标签，先轻量申请一次再刷新真实摄像头列表
+    if (cameras.length > 0 && cameras.every((c) => !c.label || /^摄像头 \d+$/.test(c.label))) {
+      let probe = null;
+      try {
+        probe = await openRawStream('');
+      } finally {
+        stopStreamOnly(probe);
       }
-      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-        throw new Error('未获得摄像头权限，请在系统隐私设置中允许摄像头访问');
-      }
-      if (name === 'NotReadableError' || name === 'TrackStartError') {
-        throw new Error('摄像头正被其他软件占用，请先关闭占用程序');
-      }
-      throw new Error(`无法打开摄像头：${(err && err.message) || name || '未知错误'}`);
+      cameras = await listCameras();
     }
-    activeStream = stream;
-    activeVideo = videoEl;
-    videoEl.srcObject = stream;
-    videoEl.muted = true;
-    videoEl.playsInline = true;
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => resolve(), 3000);
-      const onReady = () => {
-        clearTimeout(timer);
-        videoEl.removeEventListener('loadedmetadata', onReady);
-        resolve();
-      };
-      videoEl.addEventListener('loadedmetadata', onReady);
-      videoEl.play().catch((err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-    });
-    return stream;
+
+    let order = [];
+    if (requestedId) {
+      const picked = cameras.find((c) => c.deviceId === requestedId);
+      order = picked ? [picked] : [{ deviceId: requestedId, label: '所选摄像头', isVirtual: false }];
+    } else if (cameras.length > 0) {
+      order = cameras;
+    } else {
+      order = [{ deviceId: '', label: '默认摄像头', isVirtual: false }];
+    }
+
+    let fallbackResult = null;
+    let lastErr = null;
+
+    for (let i = 0; i < order.length; i += 1) {
+      const cam = order[i];
+      let stream = null;
+      try {
+        stream = await openRawStream(cam.deviceId);
+        const track = stream.getVideoTracks()[0] || null;
+        const trackSettings = track && typeof track.getSettings === 'function' ? track.getSettings() : {};
+        const actualLabel = (track && track.label) || cam.label || '摄像头';
+        const actualId = trackSettings.deviceId || cam.deviceId || '';
+        const ready = await attachAndWaitVideo(videoEl, stream, 3200);
+        const litInfo = ready ? await waitForLitFrame(videoEl, autoSkipBlack && i < order.length - 1 ? 950 : 650) : { lit: false, max: 0, avg: 0 };
+
+        const result = {
+          stream,
+          deviceId: actualId,
+          label: actualLabel,
+          isVirtual: isVirtualCamera(actualLabel),
+          width: videoEl.videoWidth || 0,
+          height: videoEl.videoHeight || 0,
+          hasFrames: ready,
+          isBlack: !ready || !litInfo.lit,
+          trackMuted: Boolean(track && track.muted),
+          cameras,
+        };
+
+        // 若有可用画面（非黑屏），立即采用并记住此摄像头
+        if (!result.isBlack) {
+          if (fallbackResult && fallbackResult.stream && fallbackResult.stream !== stream) {
+            stopStreamOnly(fallbackResult.stream);
+          }
+          activeStream = stream;
+          activeVideo = videoEl;
+          activeDeviceId = actualId;
+          activeLabel = actualLabel;
+          if (actualId && !result.isVirtual) setSavedCameraId(actualId);
+          result.cameras = await listCameras();
+          return result;
+        }
+
+        // 若是黑屏且还有其他候选摄像头，关闭当前流继续试下一个物理摄像头
+        if (autoSkipBlack && i < order.length - 1) {
+          stopStreamOnly(stream);
+          try { videoEl.srcObject = null; } catch (_) {}
+          if (!fallbackResult) fallbackResult = { ...result, stream: null };
+          continue;
+        }
+
+        // 最后一个摄像头依然黑屏：保留流以便用户看到状态并手动排查/切换
+        activeStream = stream;
+        activeVideo = videoEl;
+        activeDeviceId = actualId;
+        activeLabel = actualLabel;
+        result.cameras = await listCameras();
+        return result;
+      } catch (err) {
+        stopStreamOnly(stream);
+        lastErr = err;
+        if (!autoSkipBlack || i === order.length - 1) {
+          if (fallbackResult && fallbackResult.deviceId) {
+            // 回退到之前能打开但黑屏的那个设备，至少给出清晰画面提示
+            const retryStream = await openRawStream(fallbackResult.deviceId);
+            await attachAndWaitVideo(videoEl, retryStream, 2000);
+            activeStream = retryStream;
+            activeVideo = videoEl;
+            activeDeviceId = fallbackResult.deviceId;
+            activeLabel = fallbackResult.label;
+            return { ...fallbackResult, stream: retryStream, cameras: await listCameras() };
+          }
+          throw err;
+        }
+      }
+    }
+
+    throw lastErr || new Error('未能打开任何摄像头');
   }
 
   function normalizeVector(arr) {
@@ -168,7 +381,11 @@
   async function detectDescriptor(videoEl, opts = {}) {
     const faceapi = await ensureLoaded();
     if (!videoEl || videoEl.readyState < 2 || !videoEl.videoWidth) {
-      return { ok: false, reason: 'not-ready' };
+      return { ok: false, reason: 'no-video-frames', label: activeLabel };
+    }
+    const br = measureFrameBrightness(videoEl);
+    if (br.ready && br.max < 8) {
+      return { ok: false, reason: 'black-frame', label: activeLabel, width: videoEl.videoWidth, height: videoEl.videoHeight };
     }
     const scoreThreshold = Number(opts.scoreThreshold) || 0.52;
     const inputSize = Number(opts.inputSize) || 224;
@@ -178,10 +395,10 @@
       .withFaceLandmarks(true)
       .withFaceDescriptor();
     if (!res || !res.descriptor) {
-      return { ok: false, reason: 'no-face' };
+      return { ok: false, reason: 'no-face', label: activeLabel };
     }
     const norm = normalizeVector(Array.from(res.descriptor));
-    if (!norm) return { ok: false, reason: 'invalid' };
+    if (!norm) return { ok: false, reason: 'invalid', label: activeLabel };
     return {
       ok: true,
       descriptor: norm,
@@ -191,8 +408,12 @@
 
   global.SaintFaceAuth = {
     ensureLoaded,
+    listCameras,
+    getSavedCameraId,
+    setSavedCameraId,
     startCamera,
     stopCamera,
+    measureFrameBrightness,
     detectDescriptor,
     averageDescriptors,
     euclidean,

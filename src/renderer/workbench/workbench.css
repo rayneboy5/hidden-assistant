@@ -3987,3 +3987,14 @@ body[data-theme="dark"] .vault-tag { color: var(--tone-2); }
   background: #10b981;
   transform: scale(1.18);
 }
+.vault-face-cam-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 320px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.vault-face-cam-bar span { flex: 0 0 auto; }
+.vault-face-cam-bar select { flex: 1; min-width: 0; height: 30px; font-size: 12px; }
