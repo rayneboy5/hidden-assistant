@@ -1584,7 +1584,14 @@
       <div class="wb-modal-body">
         <div class="vault-face-model-bar" id="vf-model-bar">
           <span id="vf-model-tip">离线识别模型状态检测中…</span>
-          <button class="ghost-btn" id="btn-vf-download-model" type="button" hidden>下载模型（约 4.2MB）</button>
+          <button class="ghost-btn" id="btn-vf-download-model" type="button" hidden>下载模型（约 4.5MB）</button>
+        </div>
+        <div class="vault-face-model-bar" id="vf-strict-bar">
+          <span>识别严格度（防他人误解锁）</span>
+          <select class="setting-select" id="vf-strictness-select" style="width:auto;min-width:150px">
+            <option value="strict">严格（推荐，防陌生人）</option>
+            <option value="standard">标准（暗光 / 戴眼镜）</option>
+          </select>
         </div>
         <div class="vault-face-dl" id="vf-enroll-dl" hidden>
           <div class="vault-face-dl-track"><div class="vault-face-dl-fill" id="vf-enroll-dl-bar" style="width:0%"></div></div>
@@ -1625,7 +1632,7 @@
             <select class="setting-select" id="vf-enroll-cam-select"></select>
           </div>
           <div class="vault-face-dots" id="vf-enroll-dots">
-            <i data-dot="0"></i><i data-dot="1"></i><i data-dot="2"></i>
+            <i data-dot="0"></i><i data-dot="1"></i><i data-dot="2"></i><i data-dot="3"></i>
           </div>
           <p class="vault-face-status" id="vf-enroll-status">请正对摄像头，保持光线充足…</p>
           <button class="ghost-btn" id="btn-vf-cancel-enroll" type="button">取消录入</button>

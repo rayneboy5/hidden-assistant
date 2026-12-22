@@ -21,7 +21,9 @@
   let activeVideo = null;
   let activeDeviceId = '';
   let activeLabel = '';
+  let activeBackend = '';
   let probeCanvas = null;
+  let frameCanvas = null;
 
   function loadFaceApiScript() {
     if (global.faceapi && global.faceapi.nets) return Promise.resolve(global.faceapi);
@@ -46,26 +48,56 @@
     return scriptPromise;
   }
 
+  async function verifyBackendSanity(faceapi) {
+    if (!faceapi || !faceapi.tf || !faceapi.nets || !faceapi.nets.faceRecognitionNet) return true;
+    const t = faceapi.tf.fill([1, 150, 150, 3], 128, 'float32');
+    try {
+      const out = await faceapi.nets.faceRecognitionNet.computeFaceDescriptor(t);
+      if (!out || out.length !== 128) return false;
+      let normSq = 0;
+      for (let i = 0; i < out.length; i += 1) {
+        if (!Number.isFinite(out[i])) return false;
+        normSq += out[i] * out[i];
+      }
+      const norm = Math.sqrt(normSq);
+      return norm > 0.4 && norm < 2.8;
+    } catch (_) {
+      return false;
+    } finally {
+      try { t.dispose(); } catch (_) {}
+    }
+  }
+
   async function ensureLoaded() {
     const faceapi = await loadFaceApiScript();
     if (modelsPromise) return modelsPromise;
     modelsPromise = (async () => {
       try {
         if (faceapi.tf) {
+          if (typeof faceapi.tf.env === 'function') {
+            try { faceapi.tf.env().set('WEBGL_FORCE_F16_TEXTURES', false); } catch (_) {}
+          }
           try {
             await faceapi.tf.setBackend('webgl');
             await faceapi.tf.ready();
+            activeBackend = 'webgl';
           } catch (_) {
             await faceapi.tf.setBackend('cpu');
             await faceapi.tf.ready();
+            activeBackend = 'cpu';
           }
         }
         const modelRoot = `${BASE_URI}/model`;
         await Promise.all([
           faceapi.nets.tinyFaceDetector.loadFromUri(modelRoot),
-          faceapi.nets.faceLandmark68TinyNet.loadFromUri(modelRoot),
+          faceapi.nets.faceLandmark68Net.loadFromUri(modelRoot),
           faceapi.nets.faceRecognitionNet.loadFromUri(modelRoot),
         ]);
+        if (activeBackend === 'webgl' && !(await verifyBackendSanity(faceapi))) {
+          await faceapi.tf.setBackend('cpu');
+          await faceapi.tf.ready();
+          activeBackend = 'cpu';
+        }
         return faceapi;
       } catch (err) {
         modelsPromise = null;
@@ -349,12 +381,36 @@
     throw lastErr || new Error('未能打开任何摄像头');
   }
 
-  function normalizeVector(arr) {
+  function captureFrameCanvas(videoEl, maxSide = 360) {
+    const vw = videoEl.videoWidth || 0;
+    const vh = videoEl.videoHeight || 0;
+    if (!vw || !vh) return null;
+    const scale = Math.min(1, maxSide / Math.max(vw, vh));
+    const w = Math.max(64, Math.round(vw * scale));
+    const h = Math.max(64, Math.round(vh * scale));
+    if (!frameCanvas) frameCanvas = document.createElement('canvas');
+    if (frameCanvas.width !== w || frameCanvas.height !== h) {
+      frameCanvas.width = w;
+      frameCanvas.height = h;
+    }
+    const ctx = frameCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(videoEl, 0, 0, w, h);
+    return frameCanvas;
+  }
+
+  function sanitizeRawVector(arr) {
+    if (!Array.isArray(arr) || arr.length !== 128) return null;
     let normSq = 0;
-    for (let i = 0; i < arr.length; i += 1) normSq += arr[i] * arr[i];
-    if (normSq < 1e-8) return null;
-    const norm = Math.sqrt(normSq);
-    return arr.map((v) => v / norm);
+    const out = new Array(128);
+    for (let i = 0; i < 128; i += 1) {
+      const v = Number(arr[i]);
+      if (!Number.isFinite(v)) return null;
+      out[i] = Math.round(v * 1e6) / 1e6;
+      normSq += v * v;
+    }
+    if (normSq < 0.16) return null;
+    return out;
   }
 
   function euclidean(a, b) {
@@ -375,34 +431,45 @@
       for (let i = 0; i < len; i += 1) out[i] += vec[i];
     }
     for (let i = 0; i < len; i += 1) out[i] /= list.length;
-    return normalizeVector(out);
+    // 保留 dlib ResNet-34 原始模长（不单位化），防止欧氏距离被人为缩小导致陌生人误通过
+    return sanitizeRawVector(out);
   }
 
   async function detectDescriptor(videoEl, opts = {}) {
     const faceapi = await ensureLoaded();
     if (!videoEl || videoEl.readyState < 2 || !videoEl.videoWidth) {
-      return { ok: false, reason: 'no-video-frames', label: activeLabel };
+      return { ok: false, reason: 'no-video-frames', label: activeLabel, backend: activeBackend };
     }
     const br = measureFrameBrightness(videoEl);
     if (br.ready && br.max < 8) {
-      return { ok: false, reason: 'black-frame', label: activeLabel, width: videoEl.videoWidth, height: videoEl.videoHeight };
+      return { ok: false, reason: 'black-frame', label: activeLabel, width: videoEl.videoWidth, height: videoEl.videoHeight, backend: activeBackend };
     }
-    const scoreThreshold = Number(opts.scoreThreshold) || 0.52;
-    const inputSize = Number(opts.inputSize) || 224;
+    const canvas = captureFrameCanvas(videoEl, 360);
+    if (!canvas) {
+      return { ok: false, reason: 'no-video-frames', label: activeLabel, backend: activeBackend };
+    }
+    const scoreThreshold = Number(opts.scoreThreshold) || 0.56;
+    const inputSize = Number(opts.inputSize) || 320;
+    const minFaceRatio = Number(opts.minFaceRatio) || 0.16;
     const detectorOpts = new faceapi.TinyFaceDetectorOptions({ inputSize, scoreThreshold });
     const res = await faceapi
-      .detectSingleFace(videoEl, detectorOpts)
-      .withFaceLandmarks(true)
+      .detectSingleFace(canvas, detectorOpts)
+      .withFaceLandmarks(false)
       .withFaceDescriptor();
     if (!res || !res.descriptor) {
-      return { ok: false, reason: 'no-face', label: activeLabel };
+      return { ok: false, reason: 'no-face', label: activeLabel, backend: activeBackend };
     }
-    const norm = normalizeVector(Array.from(res.descriptor));
-    if (!norm) return { ok: false, reason: 'invalid', label: activeLabel };
+    const box = res.detection && res.detection.box;
+    if (box && box.width < canvas.width * minFaceRatio) {
+      return { ok: false, reason: 'too-small', label: activeLabel, backend: activeBackend };
+    }
+    const raw = sanitizeRawVector(Array.from(res.descriptor));
+    if (!raw) return { ok: false, reason: 'invalid', label: activeLabel, backend: activeBackend };
     return {
       ok: true,
-      descriptor: norm,
+      descriptor: raw,
       score: res.detection ? Number(res.detection.score) || 0 : 0,
+      backend: activeBackend,
     };
   }
 

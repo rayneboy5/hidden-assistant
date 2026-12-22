@@ -240,7 +240,7 @@
         <div class="m-card" id="m-update-card">
           <div class="m-card-head">
             <h3>版本与自动更新</h3>
-            <span class="m-muted" id="m-app-ver">v2.5.2</span>
+            <span class="m-muted" id="m-app-ver">v2.5.3</span>
           </div>
           <p class="m-muted" id="m-upd-status">点「检查更新」查看 GitHub 最新版本；覆盖安装将保留 Supabase 配置与本地数据。</p>
           <div class="m-upd-prog" id="m-upd-prog" hidden>
@@ -583,6 +583,14 @@
             <strong style="font-size:13.8px">人脸识别（支持 2 张人脸）</strong>
             <span class="m-muted" id="m-vb-model-tip">模型检查中…</span>
           </div>
+          <div class="mv-face-slot-row" style="padding:2px 0">
+            <span class="m-muted" style="flex:1">识别严格度（防他人误解锁）</span>
+            <select id="m-vb-strictness" style="width:auto;height:32px;font-size:12px">
+              <option value="strict">严格（推荐）</option>
+              <option value="standard">标准（暗光/戴眼镜）</option>
+            </select>
+          </div>
+          <p class="mv-err" id="m-vb-enroll-err" hidden></p>
           <div class="m-upd-prog" id="m-vb-dl" hidden>
             <div class="m-prog-track"><div class="m-prog-fill" id="m-vb-dl-bar" style="width:0%"></div></div>
             <span class="m-muted mv-center" id="m-vb-dl-txt">首次使用正在下载离线模型（约 4.2 MB）…</span>
@@ -616,7 +624,7 @@
             <div class="mv-face-ring is-scanning" id="m-vb-enroll-ring">
               <video class="mv-face-video" id="m-vb-enroll-video" autoplay playsinline muted></video>
             </div>
-            <div class="mv-face-dots" id="m-vb-enroll-dots"><i></i><i></i><i></i></div>
+            <div class="mv-face-dots" id="m-vb-enroll-dots"><i></i><i></i><i></i><i></i></div>
             <p class="mv-bio-status" id="m-vb-enroll-status">请正对前置摄像头…</p>
             <button class="m-btn m-btn--full" id="m-vb-enroll-cancel" type="button">取消录入</button>
           </div>

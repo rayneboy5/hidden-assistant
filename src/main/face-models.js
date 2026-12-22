@@ -20,8 +20,8 @@ const MODEL_FILES = [
   { rel: 'dist/face-api.js', type: 'application/javascript; charset=utf-8', minBytes: 500000, approxBytes: 1334000 },
   { rel: 'model/tiny_face_detector_model-weights_manifest.json', type: 'application/json; charset=utf-8', minBytes: 500, approxBytes: 3300 },
   { rel: 'model/tiny_face_detector_model.bin', type: 'application/octet-stream', minBytes: 100000, approxBytes: 193000 },
-  { rel: 'model/face_landmark_68_tiny_model-weights_manifest.json', type: 'application/json; charset=utf-8', minBytes: 500, approxBytes: 4900 },
-  { rel: 'model/face_landmark_68_tiny_model.bin', type: 'application/octet-stream', minBytes: 50000, approxBytes: 80000 },
+  { rel: 'model/face_landmark_68_model-weights_manifest.json', type: 'application/json; charset=utf-8', minBytes: 500, approxBytes: 8000 },
+  { rel: 'model/face_landmark_68_model.bin', type: 'application/octet-stream', minBytes: 200000, approxBytes: 356000 },
   { rel: 'model/face_recognition_model-weights_manifest.json', type: 'application/json; charset=utf-8', minBytes: 5000, approxBytes: 20000 },
   { rel: 'model/face_recognition_model.bin', type: 'application/octet-stream', minBytes: 3000000, approxBytes: 6440000 },
 ];

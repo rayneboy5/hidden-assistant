@@ -9,7 +9,7 @@
  *   - Schema v3：任务看板与项目默认解耦，仅显式勾选「联动项目」才关联
  */
 
-const APP_VERSION = '2.5.2';
+const APP_VERSION = '2.5.3';
 const GITHUB_REPO = 'rayneboy5/hidden-assistant';
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -2541,11 +2541,13 @@ function initMobileVault() {
 
 let mvBio = readJson(M_VAULT_BIO_KEY, {
   fingerprintEnabled: false,
+  strictness: 'strict',
   faces: [],
   boundSalt: '',
   webFallbackSecret: '',
 });
 if (!Array.isArray(mvBio.faces)) mvBio.faces = [];
+if (mvBio.strictness !== 'standard') mvBio.strictness = 'strict';
 
 let mvBioCaps = {
   biometricAvailable: false,
@@ -2752,8 +2754,10 @@ function renderMobileBioUi() {
 
   const modelTip = $('#m-vb-model-tip');
   if (modelTip) {
-    modelTip.textContent = mvFaceModelsReady ? '离线模型已缓存' : '首次录入自动下载约 4.2MB';
+    modelTip.textContent = mvFaceModelsReady ? '高精度模型已缓存' : '首次录入自动下载约 4.5MB';
   }
+  const strictSel = $('#m-vb-strictness');
+  if (strictSel) strictSel.value = mvBio.strictness === 'standard' ? 'standard' : 'strict';
 
   const slotMap = new Map((mvBio.faces || []).map((s) => [s.id, s]));
   ['slot1', 'slot2'].forEach((id) => {
@@ -2835,16 +2839,24 @@ async function startMobileFaceUnlock() {
     let streakCount = 0;
 
     while (runId === mvFaceRunId && Date.now() - started < timeoutMs) {
-      const det = await window.MobileFaceAuth.detectDescriptor(videoEl, { scoreThreshold: 0.5 });
+      const det = await window.MobileFaceAuth.detectDescriptor(videoEl, { scoreThreshold: 0.48 });
       if (runId !== mvFaceRunId) return;
       if (!det.ok) {
         streakSlotId = '';
         streakCount = 0;
-        setMvBioText('#m-v-face-status', '未检测到清晰人脸，请正对镜头并保持光线充足');
-        await new Promise((r) => setTimeout(r, 220));
+        const tip =
+          det.reason === 'black-frame'
+            ? '前置摄像头画面全黑，请检查相机是否被遮挡或被其他应用占用'
+            : det.reason === 'too-small'
+            ? '人脸距离偏远，请靠近前置摄像头'
+            : det.reason === 'invalid'
+            ? '正在切换本地推理引擎，请稍候…'
+            : '未检测到清晰正脸，请正对镜头并保持光线充足';
+        setMvBioText('#m-v-face-status', tip, det.reason === 'black-frame' ? 'err' : '');
+        await new Promise((r) => setTimeout(r, 240));
         continue;
       }
-      const m = window.MobileFaceAuth.matchSlots(det.descriptor, mvBio.faces);
+      const m = window.MobileFaceAuth.matchSlots(det.descriptor, mvBio.faces, mvBio.strictness);
       if (m.matched && m.slot) {
         if (m.slot.id === streakSlotId) streakCount += 1;
         else {
@@ -2856,7 +2868,7 @@ async function startMobileFaceUnlock() {
             ringEl.classList.remove('is-scanning', 'is-err');
             ringEl.classList.add('is-ok');
           }
-          setMvBioText('#m-v-face-status', `识别成功 · ${m.slot.name}`, 'ok');
+          setMvBioText('#m-v-face-status', `识别成功 · ${m.slot.name}（${m.similarityPct}%）`, 'ok');
           window.MobileFaceAuth.stopCamera(videoEl);
 
           const bio = getNativeBiometric();
@@ -2879,8 +2891,12 @@ async function startMobileFaceUnlock() {
       } else {
         streakSlotId = '';
         streakCount = 0;
-        setMvBioText('#m-v-face-status', '人脸不匹配，请正对镜头重试…', 'err');
-        await new Promise((r) => setTimeout(r, 300));
+        setMvBioText(
+          '#m-v-face-status',
+          `人脸不匹配（相似度 ${m.similarityPct || 0}%，需 ≥ ${m.requiredPct || 95}%）`,
+          'err'
+        );
+        await new Promise((r) => setTimeout(r, 320));
       }
     }
 
@@ -3005,12 +3021,13 @@ async function startMobileFaceEnroll(slotId) {
   const videoEl = $('#m-vb-enroll-video');
 
   try {
+    setMvError('#m-vb-enroll-err', '');
     if (!mvFaceModelsReady && dlBox) dlBox.hidden = false;
     const slotsBox = $('#m-vb-slots');
     if (slotsBox) slotsBox.hidden = true;
     if (stage) stage.hidden = false;
     renderMvEnrollDots(0);
-    setMvBioText('#m-vb-enroll-status', mvFaceModelsReady ? '正在打开前置摄像头…' : '首次录入正在下载离线人脸模型…');
+    setMvBioText('#m-vb-enroll-status', mvFaceModelsReady ? '正在打开前置摄像头…' : '首次录入正在下载高精度离线模型…');
 
     await window.MobileFaceAuth.ensureLoaded((p) => {
       if (runId !== mvFaceRunId) return;
@@ -3025,39 +3042,61 @@ async function startMobileFaceEnroll(slotId) {
       window.MobileFaceAuth.stopCamera(videoEl);
       return;
     }
-    setMvBioText('#m-vb-enroll-status', `正在录入「${slotName}」：请正对镜头保持不动…`);
+    setMvBioText('#m-vb-enroll-status', `正在录入「${slotName}」：请正对前置摄像头保持不动…`);
 
     const samples = [];
-    const deadline = Date.now() + 25000;
-    while (runId === mvFaceRunId && samples.length < 3 && Date.now() < deadline) {
-      const det = await window.MobileFaceAuth.detectDescriptor(videoEl, { scoreThreshold: 0.56 });
+    const deadline = Date.now() + 30000;
+    let lastReason = '';
+    while (runId === mvFaceRunId && samples.length < 4 && Date.now() < deadline) {
+      let det;
+      try {
+        det = await window.MobileFaceAuth.detectDescriptor(videoEl, { scoreThreshold: 0.46 });
+      } catch (detErr) {
+        throw new Error(`人脸特征提取出错：${(detErr && detErr.message) || detErr}`);
+      }
       if (runId !== mvFaceRunId) return;
       if (!det.ok) {
-        setMvBioText('#m-vb-enroll-status', '未检测到清晰正脸，请面对前置摄像头');
+        lastReason = det.reason || 'no-face';
+        const dim = det.width ? `（${det.width}×${det.height}·${det.backend || ''}）` : '';
+        const tip =
+          det.reason === 'black-frame'
+            ? `前置摄像头画面全黑${dim}，请确认未遮挡镜头`
+            : det.reason === 'not-ready'
+            ? '等待摄像头输出首帧画面…'
+            : det.reason === 'too-small'
+            ? '人脸偏小，请靠近手机前置摄像头'
+            : det.reason === 'invalid'
+            ? '正在切换本地推理引擎，请保持不动…'
+            : `请正对前置摄像头并保持光线充足${dim}`;
+        setMvBioText('#m-vb-enroll-status', tip, det.reason === 'black-frame' ? 'err' : '');
         await new Promise((r) => setTimeout(r, 260));
         continue;
       }
-      if (samples.length > 0 && window.MobileFaceAuth.euclidean(samples[0], det.descriptor) > 0.42) {
+      if (samples.length > 0 && window.MobileFaceAuth.euclidean(samples[0], det.descriptor) > 0.36) {
         setMvBioText('#m-vb-enroll-status', '请保持同一人正对摄像头');
         await new Promise((r) => setTimeout(r, 260));
         continue;
       }
       samples.push(det.descriptor);
       renderMvEnrollDots(samples.length);
-      setMvBioText('#m-vb-enroll-status', `已采集 ${samples.length} / 3 帧，请稍候…`);
-      await new Promise((r) => setTimeout(r, 340));
+      setMvBioText('#m-vb-enroll-status', `已采集 ${samples.length} / 4 帧，请保持不动…`, 'ok');
+      await new Promise((r) => setTimeout(r, 300));
     }
 
     if (runId !== mvFaceRunId) return;
     window.MobileFaceAuth.stopCamera(videoEl);
-    if (samples.length < 3) throw new Error('录入超时，未采集到足够清晰的画面，请重试');
+    if (samples.length < 4) {
+      throw new Error(`录入超时（已采集 ${samples.length}/4 帧，状态：${lastReason || '未检出人脸'}），请在光线充足处正对前置镜头重试`);
+    }
 
     const avg = window.MobileFaceAuth.averageDescriptors(samples);
+    if (!avg) throw new Error('特征均值计算无效，请重试');
     await saveMobileBioProtectedSecret();
     const nextSlot = {
       id: slotId,
       name: slotName.slice(0, 20),
       descriptor: avg,
+      metric: window.MobileFaceAuth.FACE_METRIC_V2,
       enrolledAt: new Date().toISOString(),
     };
     mvBio.faces = [...mvBio.faces.filter((s) => s.id !== slotId), nextSlot].sort((a, b) => a.id.localeCompare(b.id));
@@ -3069,7 +3108,9 @@ async function startMobileFaceEnroll(slotId) {
     if (runId !== mvFaceRunId) return;
     stopMobileFaceFlows();
     if (dlBox) dlBox.hidden = true;
-    toast((err && err.message) || '人脸录入失败');
+    const msg = (err && err.message) || String(err || '人脸录入失败');
+    setMvError('#m-vb-enroll-err', msg);
+    toast(msg);
   } finally {
     if (runId === mvFaceRunId) mvBioBusy = false;
   }
@@ -3145,6 +3186,15 @@ function initMobileBioEvents() {
         fpToggle.checked = false;
         toast((err && err.message) || '开启指纹解锁失败');
       }
+    });
+  }
+
+  const strictSel = $('#m-vb-strictness');
+  if (strictSel) {
+    strictSel.addEventListener('change', () => {
+      mvBio.strictness = strictSel.value === 'standard' ? 'standard' : 'strict';
+      saveMvBioMeta();
+      toast(mvBio.strictness === 'strict' ? '已设为严格识别（防他人误解锁）' : '已设为标准识别');
     });
   }
 

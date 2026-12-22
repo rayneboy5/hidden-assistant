@@ -29,24 +29,35 @@ const VALID_AUTOLOCK = new Set([1, 5, 15, 30]);
 const FACE_MAX_SLOTS = 2;
 const FACE_SLOT_IDS = new Set(['slot1', 'slot2']);
 const FACE_DESCRIPTOR_LEN = 128;
-const FACE_MATCH_THRESHOLD = 0.45;
+const FACE_METRIC_V2 = 'raw-v2';
+// dlib ResNet-34 原始 128 维向量的标准欧氏距离与余弦相似度双门限（绝不除以模长缩小距离）
+const FACE_LEVELS = {
+  strict: { rawMaxDist: 0.38, minCosine: 0.948, legacyUnitMaxDist: 0.28, legacyMinCosine: 0.960 },
+  standard: { rawMaxDist: 0.43, minCosine: 0.932, legacyUnitMaxDist: 0.32, legacyMinCosine: 0.948 },
+};
+const FACE_MATCH_THRESHOLD = FACE_LEVELS.strict.rawMaxDist;
 
-function normalizeDescriptor(raw) {
+function sanitizeRawDescriptor(raw) {
   if (!Array.isArray(raw) || raw.length !== FACE_DESCRIPTOR_LEN) return null;
   let normSq = 0;
   const arr = new Array(FACE_DESCRIPTOR_LEN);
   for (let i = 0; i < FACE_DESCRIPTOR_LEN; i += 1) {
     const v = Number(raw[i]);
     if (!Number.isFinite(v)) return null;
-    arr[i] = v;
+    arr[i] = Math.round(v * 1e6) / 1e6;
     normSq += v * v;
   }
-  if (normSq < 1e-8) return null;
-  const norm = Math.sqrt(normSq);
-  for (let i = 0; i < FACE_DESCRIPTOR_LEN; i += 1) {
-    arr[i] = Math.round((arr[i] / norm) * 1e6) / 1e6;
-  }
+  if (normSq < 1e-4) return null;
   return arr;
+}
+
+function normalizeDescriptor(raw) {
+  const clean = sanitizeRawDescriptor(raw);
+  if (!clean) return null;
+  let normSq = 0;
+  for (let i = 0; i < clean.length; i += 1) normSq += clean[i] * clean[i];
+  const norm = Math.sqrt(normSq);
+  return clean.map((v) => Math.round((v / norm) * 1e6) / 1e6);
 }
 
 function euclideanDistance(a, b) {
@@ -57,6 +68,25 @@ function euclideanDistance(a, b) {
     sum += d * d;
   }
   return Math.sqrt(sum);
+}
+
+function cosineSimilarity(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return -1;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  if (na < 1e-8 || nb < 1e-8) return -1;
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));
+}
+
+function faceSimilarityPercent(rawDist) {
+  if (!Number.isFinite(rawDist)) return 0;
+  return Math.max(0, Math.min(99, Math.round((1 - rawDist / 1.2) * 100)));
 }
 
 function makeEntryId() {
@@ -464,28 +494,32 @@ function createPasswordVault(options) {
 
   function readFaceStore() {
     try {
-      if (!fs.existsSync(facePath)) return { version: 1, slots: [], wrappedKeyEnc: '', boundSalt: '', boundIter: KDF_ITER };
+      if (!fs.existsSync(facePath)) {
+        return { version: 2, strictness: 'strict', slots: [], wrappedKeyEnc: '', boundSalt: '', boundIter: KDF_ITER };
+      }
       const parsed = JSON.parse(fs.readFileSync(facePath, 'utf8'));
       const slots = Array.isArray(parsed && parsed.slots)
         ? parsed.slots
-            .filter((s) => s && FACE_SLOT_IDS.has(s.id) && normalizeDescriptor(s.descriptor))
+            .filter((s) => s && FACE_SLOT_IDS.has(s.id) && sanitizeRawDescriptor(s.descriptor))
             .slice(0, FACE_MAX_SLOTS)
             .map((s) => ({
               id: s.id,
               name: String(s.name || (s.id === 'slot1' ? '人脸 1' : '人脸 2')).trim().slice(0, 24) || '已录入人脸',
-              descriptor: normalizeDescriptor(s.descriptor),
+              descriptor: sanitizeRawDescriptor(s.descriptor),
+              metric: s.metric === FACE_METRIC_V2 ? FACE_METRIC_V2 : 'unit-v1',
               enrolledAt: String(s.enrolledAt || ''),
             }))
         : [];
       return {
-        version: 1,
+        version: 2,
+        strictness: parsed && parsed.strictness === 'standard' ? 'standard' : 'strict',
         slots,
         wrappedKeyEnc: typeof (parsed && parsed.wrappedKeyEnc) === 'string' ? parsed.wrappedKeyEnc : '',
         boundSalt: typeof (parsed && parsed.boundSalt) === 'string' ? parsed.boundSalt : '',
         boundIter: Number(parsed && parsed.boundIter) || KDF_ITER,
       };
     } catch (_) {
-      return { version: 1, slots: [], wrappedKeyEnc: '', boundSalt: '', boundIter: KDF_ITER };
+      return { version: 2, strictness: 'strict', slots: [], wrappedKeyEnc: '', boundSalt: '', boundIter: KDF_ITER };
     }
   }
 
@@ -524,16 +558,26 @@ function createPasswordVault(options) {
     const boundSaltMatches = Boolean(env && store.wrappedKeyEnc && store.boundSalt && store.boundSalt === env.salt);
     return {
       maxSlots: FACE_MAX_SLOTS,
+      strictness: store.strictness === 'standard' ? 'standard' : 'strict',
       enrolledCount: store.slots.length,
       slots: store.slots.map((s) => ({
         id: s.id,
         name: s.name,
+        metric: s.metric,
         enrolledAt: s.enrolledAt,
       })),
       boundSaltMatches,
       ready: store.slots.length > 0 && boundSaltMatches,
       needsRebind: store.slots.length > 0 && !boundSaltMatches,
     };
+  }
+
+  function setFaceStrictness(level) {
+    const next = level === 'standard' ? 'standard' : 'strict';
+    const store = readFaceStore();
+    store.strictness = next;
+    writeFaceStore(store);
+    return { ok: true, faceStatus: getFaceStatus() };
   }
 
   function enrollFace({ slotId, name, descriptor } = {}) {
@@ -544,8 +588,8 @@ function createPasswordVault(options) {
     if (!FACE_SLOT_IDS.has(id)) {
       return { ok: false, error: '仅支持人脸槽位 1 和 2' };
     }
-    const norm = normalizeDescriptor(descriptor);
-    if (!norm) {
+    const clean = sanitizeRawDescriptor(descriptor);
+    if (!clean) {
       return { ok: false, error: '人脸特征数据无效，请重新对准摄像头录入' };
     }
     const wrapped = wrapActiveKeyForFace();
@@ -557,7 +601,8 @@ function createPasswordVault(options) {
     const nextSlot = {
       id,
       name: label,
-      descriptor: norm,
+      descriptor: clean,
+      metric: FACE_METRIC_V2,
       enrolledAt: new Date().toISOString(),
     };
     const others = store.slots.filter((s) => s.id !== id);
@@ -595,8 +640,9 @@ function createPasswordVault(options) {
   function unlockWithFace(descriptor) {
     const env = readEnvelope();
     if (!env) return { ok: false, error: '尚未创建密码本' };
-    const norm = normalizeDescriptor(descriptor);
-    if (!norm) return { ok: false, error: '未采集到有效人脸特征' };
+    const liveRaw = sanitizeRawDescriptor(descriptor);
+    const liveUnit = normalizeDescriptor(descriptor);
+    if (!liveRaw || !liveUnit) return { ok: false, error: '未采集到有效人脸特征' };
     const store = readFaceStore();
     if (!store.slots.length) {
       return { ok: false, error: '尚未录入人脸，请先用主密码解锁后录入' };
@@ -604,21 +650,38 @@ function createPasswordVault(options) {
     if (!store.wrappedKeyEnc || store.boundSalt !== env.salt) {
       return { ok: false, error: '密码本主密码已更新，请先用新主密码解锁一次以同步人脸授权', needsRebind: true };
     }
+    const cfg = FACE_LEVELS[store.strictness] || FACE_LEVELS.strict;
     let bestSlot = null;
     let bestDist = Infinity;
+    let bestCos = -1;
+    let bestPassed = false;
     for (const slot of store.slots) {
-      const dist = euclideanDistance(norm, slot.descriptor);
+      const isV2 = slot.metric === FACE_METRIC_V2;
+      const dist = isV2
+        ? euclideanDistance(liveRaw, slot.descriptor)
+        : euclideanDistance(liveUnit, normalizeDescriptor(slot.descriptor));
+      const cos = cosineSimilarity(liveRaw, slot.descriptor);
+      const pass = isV2
+        ? dist <= cfg.rawMaxDist && cos >= cfg.minCosine
+        : dist <= cfg.legacyUnitMaxDist && cos >= cfg.legacyMinCosine;
       if (dist < bestDist) {
         bestDist = dist;
+        bestCos = cos;
         bestSlot = slot;
+        bestPassed = pass;
       }
     }
-    if (!bestSlot || bestDist > FACE_MATCH_THRESHOLD) {
+    if (!bestSlot || !bestPassed) {
+      const simPct = Math.max(0, Math.min(99, Math.round(bestCos * 100)));
+      const needPct = Math.round((bestSlot && bestSlot.metric === FACE_METRIC_V2 ? cfg.minCosine : cfg.legacyMinCosine) * 100);
       return {
         ok: false,
         matched: false,
         distance: Number.isFinite(bestDist) ? Math.round(bestDist * 1000) / 1000 : null,
-        error: '未匹配到已录入的人脸',
+        cosine: Math.round(bestCos * 1000) / 1000,
+        similarityPct: simPct,
+        requiredPct: needPct,
+        error: `人脸不匹配（相似度 ${simPct}%，需 ≥ ${needPct}%）`,
       };
     }
 
@@ -747,6 +810,7 @@ function createPasswordVault(options) {
     exportEncryptedFile,
     importEncryptedFile,
     getFaceStatus,
+    setFaceStrictness,
     enrollFace,
     deleteFace,
     rebindFaceAfterUnlock,
@@ -763,8 +827,12 @@ module.exports = {
   VALID_CATEGORIES,
   FACE_MAX_SLOTS,
   FACE_MATCH_THRESHOLD,
+  FACE_LEVELS,
+  sanitizeRawDescriptor,
   normalizeDescriptor,
   euclideanDistance,
+  cosineSimilarity,
+  faceSimilarityPercent,
   isValidEnvelope,
   generatePassword,
   createPasswordVault,

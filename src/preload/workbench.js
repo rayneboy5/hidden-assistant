@@ -156,6 +156,7 @@ contextBridge.exposeInMainWorld('saintWorkbench', {
   vaultFaceModelsDownload: () => ipcRenderer.invoke('workbench:vault-face-models-download'),
   vaultFaceEnroll: (payload) => ipcRenderer.invoke('workbench:vault-face-enroll', payload || {}),
   vaultFaceDelete: (slotId) => ipcRenderer.invoke('workbench:vault-face-delete', slotId),
+  vaultFaceSetStrictness: (level) => ipcRenderer.invoke('workbench:vault-face-strictness', level),
   vaultFaceUnlock: (descriptor) => ipcRenderer.invoke('workbench:vault-face-unlock', descriptor),
   onVaultFaceModelProgress: (callback) => {
     ipcRenderer.on('workbench:vault-face-models-progress', (_event, payload) => callback(payload || {}));

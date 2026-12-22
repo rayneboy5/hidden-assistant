@@ -12,14 +12,19 @@
   const DB_NAME = 'ha_face_models_v1';
   const STORE_NAME = 'files';
   const VIRTUAL_HOST = 'https://ha-local-face-models';
-  const MATCH_THRESHOLD = 0.45;
+  const FACE_METRIC_V2 = 'raw-v2';
+  const FACE_LEVELS = {
+    strict: { rawMaxDist: 0.38, minCosine: 0.948, legacyUnitMaxDist: 0.28, legacyMinCosine: 0.960 },
+    standard: { rawMaxDist: 0.43, minCosine: 0.932, legacyUnitMaxDist: 0.32, legacyMinCosine: 0.948 },
+  };
+  const MATCH_THRESHOLD = FACE_LEVELS.strict.rawMaxDist;
 
   const MODEL_FILES = [
     { rel: 'dist/face-api.js', type: 'application/javascript', minBytes: 500000, approxBytes: 1334000 },
     { rel: 'model/tiny_face_detector_model-weights_manifest.json', type: 'application/json', minBytes: 500, approxBytes: 3300 },
     { rel: 'model/tiny_face_detector_model.bin', type: 'application/octet-stream', minBytes: 100000, approxBytes: 193000 },
-    { rel: 'model/face_landmark_68_tiny_model-weights_manifest.json', type: 'application/json', minBytes: 500, approxBytes: 4900 },
-    { rel: 'model/face_landmark_68_tiny_model.bin', type: 'application/octet-stream', minBytes: 50000, approxBytes: 80000 },
+    { rel: 'model/face_landmark_68_model-weights_manifest.json', type: 'application/json', minBytes: 500, approxBytes: 8000 },
+    { rel: 'model/face_landmark_68_model.bin', type: 'application/octet-stream', minBytes: 200000, approxBytes: 356000 },
     { rel: 'model/face_recognition_model-weights_manifest.json', type: 'application/json', minBytes: 5000, approxBytes: 20000 },
     { rel: 'model/face_recognition_model.bin', type: 'application/octet-stream', minBytes: 3000000, approxBytes: 6440000 },
   ];
@@ -38,6 +43,8 @@
   let fetchPatched = false;
   let origGlobalFetch = null;
   let probeCanvas = null;
+  let frameCanvas = null;
+  let activeBackend = '';
 
   let dbPromise = null;
   let scriptPromise = null;
@@ -263,6 +270,26 @@
     fetchPatched = true;
   }
 
+  async function verifyBackendSanity(faceapi) {
+    if (!faceapi || !faceapi.tf || !faceapi.nets || !faceapi.nets.faceRecognitionNet) return true;
+    const t = faceapi.tf.fill([1, 150, 150, 3], 128, 'float32');
+    try {
+      const out = await faceapi.nets.faceRecognitionNet.computeFaceDescriptor(t);
+      if (!out || out.length !== 128) return false;
+      let normSq = 0;
+      for (let i = 0; i < out.length; i += 1) {
+        if (!Number.isFinite(out[i])) return false;
+        normSq += out[i] * out[i];
+      }
+      const norm = Math.sqrt(normSq);
+      return norm > 0.4 && norm < 2.8;
+    } catch (_) {
+      return false;
+    } finally {
+      try { t.dispose(); } catch (_) {}
+    }
+  }
+
   async function ensureLoaded(onProgress) {
     await ensureModelsDownloaded(onProgress);
     const faceapi = await loadFaceApiScript();
@@ -275,20 +302,32 @@
         installVirtualFetchHook();
         faceapi.env.monkeyPatch({ fetch: handleVirtualModelFetch });
         if (faceapi.tf) {
+          // 禁用移动端 WebGL 半精度纹理（Mali/Adreno GPU 易产生 NaN 导致检测不到人脸）
+          if (typeof faceapi.tf.env === 'function') {
+            try { faceapi.tf.env().set('WEBGL_FORCE_F16_TEXTURES', false); } catch (_) {}
+          }
           try {
             await faceapi.tf.setBackend('webgl');
             await faceapi.tf.ready();
+            activeBackend = 'webgl';
           } catch (_) {
             await faceapi.tf.setBackend('cpu');
             await faceapi.tf.ready();
+            activeBackend = 'cpu';
           }
         }
         const modelRoot = `${VIRTUAL_HOST}/model`;
         await Promise.all([
           faceapi.nets.tinyFaceDetector.loadFromUri(modelRoot),
-          faceapi.nets.faceLandmark68TinyNet.loadFromUri(modelRoot),
+          faceapi.nets.faceLandmark68Net.loadFromUri(modelRoot),
           faceapi.nets.faceRecognitionNet.loadFromUri(modelRoot),
         ]);
+        // 对当前 WebGL 后端做一次 15ms 自检，如异常自动切回 100% 稳定的 CPU 后端
+        if (activeBackend === 'webgl' && !(await verifyBackendSanity(faceapi))) {
+          await faceapi.tf.setBackend('cpu');
+          await faceapi.tf.ready();
+          activeBackend = 'cpu';
+        }
         return faceapi;
       } catch (err) {
         modelsPromise = null;
@@ -335,24 +374,31 @@
     }
     stopCamera(videoEl);
     let stream = null;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: 480 },
-          height: { ideal: 480 },
-        },
-        audio: false,
-      });
-    } catch (err) {
-      const name = err && err.name ? err.name : '';
+    const constraintsList = [
+      { video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+      { video: { facingMode: 'user' }, audio: false },
+      { video: true, audio: false },
+    ];
+    let lastErr = null;
+    for (const c of constraintsList) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(c);
+        break;
+      } catch (err) {
+        lastErr = err;
+        const name = err && err.name ? err.name : '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') break;
+      }
+    }
+    if (!stream) {
+      const name = lastErr && lastErr.name ? lastErr.name : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         throw new Error('相机权限被拒绝，请在系统应用权限中允许使用相机');
       }
       if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
         throw new Error('未检测到前置摄像头');
       }
-      throw new Error(`无法打开前置摄像头：${(err && err.message) || name || '未知错误'}`);
+      throw new Error(`无法打开前置摄像头：${(lastErr && lastErr.message) || name || '未知错误'}`);
     }
     activeStream = stream;
     activeVideo = videoEl;
@@ -395,12 +441,45 @@
     }
   }
 
-  function normalizeVector(arr) {
+  function captureFrameCanvas(videoEl, maxSide = 360) {
+    const vw = videoEl.videoWidth || 0;
+    const vh = videoEl.videoHeight || 0;
+    if (!vw || !vh) return null;
+    const scale = Math.min(1, maxSide / Math.max(vw, vh));
+    const w = Math.max(64, Math.round(vw * scale));
+    const h = Math.max(64, Math.round(vh * scale));
+    if (!frameCanvas) frameCanvas = document.createElement('canvas');
+    if (frameCanvas.width !== w || frameCanvas.height !== h) {
+      frameCanvas.width = w;
+      frameCanvas.height = h;
+    }
+    const ctx = frameCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(videoEl, 0, 0, w, h);
+    return frameCanvas;
+  }
+
+  function sanitizeRawVector(arr) {
+    if (!Array.isArray(arr) || arr.length !== 128) return null;
     let normSq = 0;
-    for (let i = 0; i < arr.length; i += 1) normSq += arr[i] * arr[i];
-    if (normSq < 1e-8) return null;
+    const out = new Array(128);
+    for (let i = 0; i < 128; i += 1) {
+      const v = Number(arr[i]);
+      if (!Number.isFinite(v)) return null;
+      out[i] = Math.round(v * 1e6) / 1e6;
+      normSq += v * v;
+    }
+    if (normSq < 0.16) return null;
+    return out;
+  }
+
+  function normalizeVector(arr) {
+    const clean = sanitizeRawVector(arr);
+    if (!clean) return null;
+    let normSq = 0;
+    for (let i = 0; i < clean.length; i += 1) normSq += clean[i] * clean[i];
     const norm = Math.sqrt(normSq);
-    return arr.map((v) => Math.round((v / norm) * 1e6) / 1e6);
+    return clean.map((v) => Math.round((v / norm) * 1e6) / 1e6);
   }
 
   function euclidean(a, b) {
@@ -413,6 +492,20 @@
     return Math.sqrt(sum);
   }
 
+  function cosineSimilarity(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return -1;
+    let dot = 0;
+    let na = 0;
+    let nb = 0;
+    for (let i = 0; i < a.length; i += 1) {
+      dot += a[i] * b[i];
+      na += a[i] * a[i];
+      nb += b[i] * b[i];
+    }
+    if (na < 1e-8 || nb < 1e-8) return -1;
+    return dot / (Math.sqrt(na) * Math.sqrt(nb));
+  }
+
   function averageDescriptors(list) {
     if (!Array.isArray(list) || !list.length) return null;
     const len = list[0].length;
@@ -421,55 +514,112 @@
       for (let i = 0; i < len; i += 1) out[i] += vec[i];
     }
     for (let i = 0; i < len; i += 1) out[i] /= list.length;
-    return normalizeVector(out);
+    return sanitizeRawVector(out);
   }
 
-  function matchSlots(liveDescriptor, slots) {
+  function matchSlots(liveDescriptor, slots, strictness = 'strict') {
+    const cfg = FACE_LEVELS[strictness] || FACE_LEVELS.strict;
+    const liveRaw = sanitizeRawVector(liveDescriptor);
+    const liveUnit = normalizeVector(liveDescriptor);
+    if (!liveRaw || !liveUnit) return { matched: false, slot: null, distance: null, similarityPct: 0, requiredPct: 95 };
+
     let bestSlot = null;
     let bestDist = Infinity;
+    let bestCos = -1;
+    let bestPassed = false;
     for (const slot of slots || []) {
       if (!slot || !Array.isArray(slot.descriptor)) continue;
-      const dist = euclidean(liveDescriptor, slot.descriptor);
+      const isV2 = slot.metric === FACE_METRIC_V2;
+      const dist = isV2
+        ? euclidean(liveRaw, slot.descriptor)
+        : euclidean(liveUnit, normalizeVector(slot.descriptor));
+      const cos = cosineSimilarity(liveRaw, slot.descriptor);
+      const pass = isV2
+        ? dist <= cfg.rawMaxDist && cos >= cfg.minCosine
+        : dist <= cfg.legacyUnitMaxDist && cos >= cfg.legacyMinCosine;
       if (dist < bestDist) {
         bestDist = dist;
+        bestCos = cos;
         bestSlot = slot;
+        bestPassed = pass;
       }
     }
-    if (bestSlot && bestDist <= MATCH_THRESHOLD) {
-      return { matched: true, slot: bestSlot, distance: Math.round(bestDist * 1000) / 1000 };
+    const simPct = Math.max(0, Math.min(99, Math.round(bestCos * 100)));
+    const needPct = Math.round((bestSlot && bestSlot.metric === FACE_METRIC_V2 ? cfg.minCosine : cfg.legacyMinCosine) * 100);
+    if (bestSlot && bestPassed) {
+      return {
+        matched: true,
+        slot: bestSlot,
+        distance: Math.round(bestDist * 1000) / 1000,
+        cosine: Math.round(bestCos * 1000) / 1000,
+        similarityPct: simPct,
+        requiredPct: needPct,
+      };
     }
-    return { matched: false, slot: null, distance: Number.isFinite(bestDist) ? Math.round(bestDist * 1000) / 1000 : null };
+    return {
+      matched: false,
+      slot: null,
+      distance: Number.isFinite(bestDist) ? Math.round(bestDist * 1000) / 1000 : null,
+      cosine: Math.round(bestCos * 1000) / 1000,
+      similarityPct: simPct,
+      requiredPct: needPct,
+    };
   }
 
   async function detectDescriptor(videoEl, opts = {}) {
     const faceapi = await ensureLoaded();
     if (!videoEl || videoEl.readyState < 2 || !videoEl.videoWidth) {
-      return { ok: false, reason: 'not-ready' };
+      return { ok: false, reason: 'not-ready', backend: activeBackend };
     }
     const br = measureFrameBrightness(videoEl);
     if (br.ready && br.max < 8) {
-      return { ok: false, reason: 'black-frame' };
+      return { ok: false, reason: 'black-frame', backend: activeBackend };
     }
-    const scoreThreshold = Number(opts.scoreThreshold) || 0.52;
-    const inputSize = Number(opts.inputSize) || 224;
+    // 先把视频帧画到 2D Canvas，避免 Android WebView WebGL 直采 MediaStream 视频出现方向错误或黑纹理
+    const canvas = captureFrameCanvas(videoEl, 360);
+    if (!canvas) {
+      return { ok: false, reason: 'not-ready', backend: activeBackend };
+    }
+    const scoreThreshold = Number(opts.scoreThreshold) || 0.48;
+    const inputSize = Number(opts.inputSize) || 320;
+    const minFaceRatio = Number(opts.minFaceRatio) || 0.14;
     const detectorOpts = new faceapi.TinyFaceDetectorOptions({ inputSize, scoreThreshold });
     const res = await faceapi
-      .detectSingleFace(videoEl, detectorOpts)
-      .withFaceLandmarks(true)
+      .detectSingleFace(canvas, detectorOpts)
+      .withFaceLandmarks(false)
       .withFaceDescriptor();
     if (!res || !res.descriptor) {
-      return { ok: false, reason: 'no-face' };
+      return { ok: false, reason: 'no-face', width: canvas.width, height: canvas.height, backend: activeBackend };
     }
-    const norm = normalizeVector(Array.from(res.descriptor));
-    if (!norm) return { ok: false, reason: 'invalid' };
+    const box = res.detection && res.detection.box;
+    if (box && box.width < canvas.width * minFaceRatio) {
+      return { ok: false, reason: 'too-small', width: canvas.width, height: canvas.height, backend: activeBackend };
+    }
+    const raw = sanitizeRawVector(Array.from(res.descriptor));
+    if (!raw) {
+      // 若运行时 WebGL 突然吐出 NaN，自动降级为 CPU 后端并在下一帧重检
+      if (activeBackend === 'webgl' && faceapi.tf) {
+        try {
+          await faceapi.tf.setBackend('cpu');
+          await faceapi.tf.ready();
+          activeBackend = 'cpu';
+        } catch (_) {}
+      }
+      return { ok: false, reason: 'invalid', width: canvas.width, height: canvas.height, backend: activeBackend };
+    }
     return {
       ok: true,
-      descriptor: norm,
+      descriptor: raw,
       score: res.detection ? Number(res.detection.score) || 0 : 0,
+      width: canvas.width,
+      height: canvas.height,
+      backend: activeBackend,
     };
   }
 
   global.MobileFaceAuth = {
+    FACE_METRIC_V2,
+    FACE_LEVELS,
     MATCH_THRESHOLD,
     getModelsStatus,
     ensureModelsDownloaded,
@@ -479,6 +629,7 @@
     detectDescriptor,
     averageDescriptors,
     euclidean,
+    cosineSimilarity,
     matchSlots,
   };
 })(window);

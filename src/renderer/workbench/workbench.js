@@ -360,6 +360,8 @@ const el = {
   vaultFaceModal: $('#vault-face-modal'),
   btnVfClose: $('#btn-vf-close'),
   vfModelBar: $('#vf-model-bar'),
+  vfStrictBar: $('#vf-strict-bar'),
+  vfStrictnessSelect: $('#vf-strictness-select'),
   vfModelTip: $('#vf-model-tip'),
   btnVfDownloadModel: $('#btn-vf-download-model'),
   vfEnrollDl: $('#vf-enroll-dl'),
@@ -5102,6 +5104,12 @@ function formatDesktopCameraIssue(det, camInfo) {
   if (det && det.reason === 'black-frame') {
     return `摄像头「${name}」${dim}当前画面全黑：请切换上方摄像头，或检查笔记本物理隐私拨片 / 小米电脑管家摄像头隐私保护`;
   }
+  if (det && det.reason === 'too-small') {
+    return '人脸距离过远，请靠近摄像头正对画面中央';
+  }
+  if (det && det.reason === 'invalid') {
+    return '正在切换本地推理引擎，请保持正对摄像头…';
+  }
   return '未检测到清晰正脸，请面对摄像头并确保光线充足';
 }
 
@@ -5118,6 +5126,7 @@ function stopDesktopFaceFlows() {
   if (el.vfEnrollStage) el.vfEnrollStage.hidden = true;
   if (el.vfSlotsList) el.vfSlotsList.hidden = false;
   if (el.vfModelBar) el.vfModelBar.hidden = false;
+  if (el.vfStrictBar) el.vfStrictBar.hidden = false;
 }
 
 function setDesktopFaceStatusText(node, text, tone = '') {
@@ -5153,10 +5162,13 @@ function renderDesktopFaceUi() {
   if (el.vaultUnlockFacePanel) el.vaultUnlockFacePanel.hidden = vaultUnlockMode !== 'face';
 
   // 更新管理弹窗内容
+  if (el.vfStrictnessSelect && vaultFaceStatus) {
+    el.vfStrictnessSelect.value = vaultFaceStatus.strictness === 'standard' ? 'standard' : 'strict';
+  }
   if (el.vfModelTip) {
     el.vfModelTip.textContent = vaultFaceModels && vaultFaceModels.ready
-      ? '离线人脸模型已缓存到本机（可断网秒开）'
-      : '尚未下载离线人脸模型（首次录入将自动联网下载约 4.2 MB 并永久缓存）';
+      ? '高精度离线人脸模型已缓存到本机（可断网秒开）'
+      : '尚未下载高精度人脸模型（首次录入将自动下载约 4.5 MB 并永久缓存）';
   }
   if (el.btnVfDownloadModel) {
     el.btnVfDownloadModel.hidden = Boolean(vaultFaceModels && vaultFaceModels.ready);
@@ -5174,7 +5186,8 @@ function renderDesktopFaceUi() {
     if (stateEl) {
       if (slot) {
         const t = vaultFmtTime(slot.enrolledAt);
-        stateEl.textContent = t ? `已录入 · ${t}` : '已录入';
+        const legacyTip = slot.metric && slot.metric !== 'raw-v2' ? '（建议重录）' : '';
+        stateEl.textContent = (t ? `已录入 · ${t}` : '已录入') + legacyTip;
         stateEl.classList.add('is-ok');
       } else {
         stateEl.textContent = '未录入';
@@ -5284,7 +5297,7 @@ async function startDesktopFaceUnlock(overrideDeviceId = '') {
         continue;
       }
       const selfDist = window.SaintFaceAuth.euclidean(prevVec, det.descriptor);
-      if (selfDist > 0.38) {
+      if (selfDist > 0.32) {
         prevVec = det.descriptor;
         await new Promise((r) => setTimeout(r, 150));
         continue;
@@ -5315,8 +5328,12 @@ async function startDesktopFaceUnlock(overrideDeviceId = '') {
         throw new Error(res.error || '请先用主密码解锁一次以同步授权');
       }
       prevVec = null;
-      setDesktopFaceStatusText(el.vaultFaceStatus, '人脸不匹配，请调整角度重试…', 'err');
-      await new Promise((r) => setTimeout(r, 350));
+      setDesktopFaceStatusText(
+        el.vaultFaceStatus,
+        (res && res.error) || '人脸不匹配，拒绝解锁',
+        'err'
+      );
+      await new Promise((r) => setTimeout(r, 380));
     }
     if (runId !== desktopFaceRunId) return;
     window.SaintFaceAuth.stopCamera(el.vaultFaceVideo);
@@ -5393,6 +5410,7 @@ async function startDesktopFaceEnroll(slotId, overrideDeviceId = '') {
     }
     if (el.vfSlotsList) el.vfSlotsList.hidden = true;
     if (el.vfModelBar) el.vfModelBar.hidden = true;
+    if (el.vfStrictBar) el.vfStrictBar.hidden = true;
     if (el.vfEnrollStage) el.vfEnrollStage.hidden = false;
     renderEnrollDots(0);
     setDesktopFaceStatusText(el.vfEnrollStatus, '正在打开物理摄像头并初始化模型…');
@@ -5420,8 +5438,8 @@ async function startDesktopFaceEnroll(slotId, overrideDeviceId = '') {
 
     const samples = [];
     const deadline = Date.now() + 30000;
-    while (runId === desktopFaceRunId && samples.length < 3 && Date.now() < deadline) {
-      const det = await window.SaintFaceAuth.detectDescriptor(el.vfEnrollVideo, { scoreThreshold: 0.58 });
+    while (runId === desktopFaceRunId && samples.length < 4 && Date.now() < deadline) {
+      const det = await window.SaintFaceAuth.detectDescriptor(el.vfEnrollVideo, { scoreThreshold: 0.6 });
       if (runId !== desktopFaceRunId) return;
       if (!det.ok) {
         const isCamErr = det.reason === 'black-frame' || det.reason === 'no-video-frames';
@@ -5429,20 +5447,20 @@ async function startDesktopFaceEnroll(slotId, overrideDeviceId = '') {
         await new Promise((r) => setTimeout(r, isCamErr ? 450 : 260));
         continue;
       }
-      if (samples.length > 0 && window.SaintFaceAuth.euclidean(samples[0], det.descriptor) > 0.42) {
+      if (samples.length > 0 && window.SaintFaceAuth.euclidean(samples[0], det.descriptor) > 0.34) {
         setDesktopFaceStatusText(el.vfEnrollStatus, '请保持同一位正对镜头完成录入');
         await new Promise((r) => setTimeout(r, 260));
         continue;
       }
       samples.push(det.descriptor);
       renderEnrollDots(samples.length);
-      setDesktopFaceStatusText(el.vfEnrollStatus, `已采集 ${samples.length} / 3 帧，请稍候…`, 'ok');
-      await new Promise((r) => setTimeout(r, 340));
+      setDesktopFaceStatusText(el.vfEnrollStatus, `已采集 ${samples.length} / 4 帧，请稍候…`, 'ok');
+      await new Promise((r) => setTimeout(r, 300));
     }
 
     if (runId !== desktopFaceRunId) return;
     window.SaintFaceAuth.stopCamera(el.vfEnrollVideo);
-    if (samples.length < 3) {
+    if (samples.length < 4) {
       throw new Error('录入超时：未能采集到清晰画面，请确认摄像头已正常出图后重试');
     }
 
@@ -5829,6 +5847,18 @@ function initPasswordVaultUi() {
         toast('离线人脸模型已缓存到本机');
       } catch (err) {
         toast((err && err.message) || '模型下载失败');
+      }
+    });
+  }
+  if (el.vfStrictnessSelect) {
+    el.vfStrictnessSelect.addEventListener('change', async () => {
+      if (!bridge || !bridge.vaultFaceSetStrictness) return;
+      const level = el.vfStrictnessSelect.value === 'standard' ? 'standard' : 'strict';
+      const res = await bridge.vaultFaceSetStrictness(level);
+      if (res && res.ok && res.faceStatus) {
+        vaultFaceStatus = res.faceStatus;
+        renderDesktopFaceUi();
+        toast(level === 'strict' ? '已设为严格识别（防他人误解锁）' : '已设为标准识别');
       }
     });
   }

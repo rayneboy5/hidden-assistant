@@ -1314,6 +1314,10 @@ function createWorkbench(options) {
       return passwordVault.deleteFace(slotId);
     });
 
+    ipcMain.handle('workbench:vault-face-strictness', (_event, level) => {
+      return passwordVault.setFaceStrictness(level);
+    });
+
     ipcMain.handle('workbench:vault-face-unlock', (_event, descriptor) => {
       return passwordVault.unlockWithFace(descriptor);
     });
