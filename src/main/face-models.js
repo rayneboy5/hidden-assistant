@@ -27,6 +27,9 @@ const MODEL_FILES = [
 ];
 
 const CDN_BASES = [
+  'https://cdn.jsdmirror.com/npm/@vladmandic/face-api@1.7.15',
+  'https://jsd.onmicrosoft.cn/npm/@vladmandic/face-api@1.7.15',
+  'https://testingcf.jsdelivr.net/npm/@vladmandic/face-api@1.7.15',
   'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15',
   'https://fastly.jsdelivr.net/npm/@vladmandic/face-api@1.7.15',
   'https://unpkg.com/@vladmandic/face-api@1.7.15',

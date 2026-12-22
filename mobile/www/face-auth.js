@@ -25,6 +25,9 @@
   ];
 
   const CDN_BASES = [
+    'https://cdn.jsdmirror.com/npm/@vladmandic/face-api@1.7.15',
+    'https://jsd.onmicrosoft.cn/npm/@vladmandic/face-api@1.7.15',
+    'https://testingcf.jsdelivr.net/npm/@vladmandic/face-api@1.7.15',
     'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15',
     'https://fastly.jsdelivr.net/npm/@vladmandic/face-api@1.7.15',
     'https://unpkg.com/@vladmandic/face-api@1.7.15',
@@ -32,6 +35,9 @@
 
   const FILE_MAP = new Map(MODEL_FILES.map((item) => [item.rel, item]));
   const memCache = new Map();
+  let fetchPatched = false;
+  let origGlobalFetch = null;
+  let probeCanvas = null;
 
   let dbPromise = null;
   let scriptPromise = null;
@@ -235,6 +241,28 @@
     return scriptPromise;
   }
 
+  async function handleVirtualModelFetch(input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (url.startsWith(`${VIRTUAL_HOST}/`)) {
+      const rel = url.slice(VIRTUAL_HOST.length + 1).split('?')[0];
+      const meta = FILE_MAP.get(rel);
+      const buf = meta ? await idbGet(meta.rel) : null;
+      if (!buf) return new Response('Not Found', { status: 404 });
+      return new Response(buf.slice(0), {
+        status: 200,
+        headers: { 'Content-Type': meta.type },
+      });
+    }
+    return origGlobalFetch(input, init);
+  }
+
+  function installVirtualFetchHook() {
+    if (fetchPatched) return;
+    origGlobalFetch = global.fetch.bind(global);
+    global.fetch = handleVirtualModelFetch;
+    fetchPatched = true;
+  }
+
   async function ensureLoaded(onProgress) {
     await ensureModelsDownloaded(onProgress);
     const faceapi = await loadFaceApiScript();
@@ -242,23 +270,10 @@
 
     modelsPromise = (async () => {
       try {
-        const origFetch = global.fetch.bind(global);
-        faceapi.env.monkeyPatch({
-          fetch: async (input, init) => {
-            const url = typeof input === 'string' ? input : (input && input.url) || '';
-            if (url.startsWith(`${VIRTUAL_HOST}/`)) {
-              const rel = url.slice(VIRTUAL_HOST.length + 1);
-              const meta = FILE_MAP.get(rel);
-              const buf = meta ? await idbGet(meta.rel) : null;
-              if (!buf) return new Response('Not Found', { status: 404 });
-              return new Response(buf.slice(0), {
-                status: 200,
-                headers: { 'Content-Type': meta.type },
-              });
-            }
-            return origFetch(input, init);
-          },
-        });
+        // tf.io.loadWeights 直接调用 window.fetch 读取 .bin 分片，不走 faceapi.env.fetch，
+        // 必须同时挂钩 global.fetch（仅拦截 VIRTUAL_HOST）与 faceapi.env.monkeyPatch
+        installVirtualFetchHook();
+        faceapi.env.monkeyPatch({ fetch: handleVirtualModelFetch });
         if (faceapi.tf) {
           try {
             await faceapi.tf.setBackend('webgl');
@@ -344,20 +359,40 @@
     videoEl.srcObject = stream;
     videoEl.muted = true;
     videoEl.playsInline = true;
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => resolve(), 3000);
-      const onReady = () => {
-        clearTimeout(timer);
-        videoEl.removeEventListener('loadedmetadata', onReady);
-        resolve();
-      };
-      videoEl.addEventListener('loadedmetadata', onReady);
-      videoEl.play().catch((err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-    });
+    try {
+      await videoEl.play();
+    } catch (_) {}
+    const deadline = Date.now() + 3200;
+    while (Date.now() < deadline) {
+      if (videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
     return stream;
+  }
+
+  function measureFrameBrightness(videoEl) {
+    if (!videoEl || videoEl.readyState < 2 || !videoEl.videoWidth || !videoEl.videoHeight) {
+      return { ready: false, max: 0 };
+    }
+    if (!probeCanvas) {
+      probeCanvas = document.createElement('canvas');
+      probeCanvas.width = 32;
+      probeCanvas.height = 24;
+    }
+    const ctx = probeCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return { ready: true, max: 255 };
+    try {
+      ctx.drawImage(videoEl, 0, 0, 32, 24);
+      const data = ctx.getImageData(0, 0, 32, 24).data;
+      let max = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const lum = Math.max(data[i], data[i + 1], data[i + 2]);
+        if (lum > max) max = lum;
+      }
+      return { ready: true, max };
+    } catch (_) {
+      return { ready: true, max: 255 };
+    }
   }
 
   function normalizeVector(arr) {
@@ -410,6 +445,10 @@
     const faceapi = await ensureLoaded();
     if (!videoEl || videoEl.readyState < 2 || !videoEl.videoWidth) {
       return { ok: false, reason: 'not-ready' };
+    }
+    const br = measureFrameBrightness(videoEl);
+    if (br.ready && br.max < 8) {
+      return { ok: false, reason: 'black-frame' };
     }
     const scoreThreshold = Number(opts.scoreThreshold) || 0.52;
     const inputSize = Number(opts.inputSize) || 224;

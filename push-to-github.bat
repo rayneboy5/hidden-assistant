@@ -15,7 +15,7 @@ git config --global --add safe.directory "*" >nul 2>nul
 set "REPO_URL=https://github.com/rayneboy5/hidden-assistant.git"
 for /f "delims=" %%i in ('git remote get-url origin 2^>nul') do set "CUR_ORIGIN=%%i"
 if not "%CUR_ORIGIN%"=="" set "REPO_URL=%CUR_ORIGIN%"
-set "LATEST_TAG=v2.5.1"
+set "LATEST_TAG=v2.5.2"
 for /f "delims=" %%t in ('git tag --points-at HEAD 2^>nul') do set "LATEST_TAG=%%t"
 for /f "delims=" %%c in ('git rev-parse --short HEAD 2^>nul') do set "HEAD_HASH=%%c"
 echo [Info] Repo=%REPO_URL%

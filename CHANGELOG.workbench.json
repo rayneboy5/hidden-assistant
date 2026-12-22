@@ -1,6 +1,16 @@
 {
   "entries": [
     {
+      "version": "2.5.2",
+      "date": "2026-12-22",
+      "title": "修复手机端人脸模型加载 Failed to fetch，优化国内 CDN 镜像与电脑端物理摄像头选择",
+      "items": [
+        "修复手机端启用人脸识别提示 Failed to fetch：TensorFlow.js 底层权重读取直接调用 window.fetch，现同时拦截本地虚拟模型地址，完全离线从 IndexedDB 读取 6 个模型分片",
+        "双端模型下载新增国内可直连 CDN 镜像（cdn.jsdmirror.com / jsd.onmicrosoft.cn / testingcf.jsdelivr.net）优先线路并保留多节点自动故障转移",
+        "电脑端自动识别并优先选用真实物理摄像头（自动跳过小米 Virtual Camera / OBS 等虚拟摄像头），新增摄像头下拉选择器与黑屏自动故障转移"
+      ]
+    },
+    {
       "version": "2.5.1",
       "date": "2026-12-22",
       "title": "修复电脑端误选虚拟摄像头导致黑屏，新增摄像头选择器与画面诊断",

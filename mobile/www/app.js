@@ -9,7 +9,7 @@
  *   - Schema v3：任务看板与项目默认解耦，仅显式勾选「联动项目」才关联
  */
 
-const APP_VERSION = '2.5.1';
+const APP_VERSION = '2.5.2';
 const GITHUB_REPO = 'rayneboy5/hidden-assistant';
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
