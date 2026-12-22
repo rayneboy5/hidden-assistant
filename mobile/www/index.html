@@ -33,6 +33,18 @@
 
     <!-- 主内容滚动区 -->
     <main class="m-main">
+      <!-- 新版本更新提醒条 -->
+      <div class="m-update-banner" id="m-update-banner" hidden>
+        <div class="m-update-banner-txt">
+          <strong id="m-upd-banner-title">发现新版本</strong>
+          <span id="m-upd-banner-desc">直接覆盖安装，保留 Supabase 配置与本地数据</span>
+        </div>
+        <div class="m-update-banner-acts">
+          <button class="m-btn m-btn--primary" id="m-upd-banner-go" type="button">更新</button>
+          <button class="m-mini-btn" id="m-upd-banner-close" type="button" aria-label="稍后提醒">×</button>
+        </div>
+      </div>
+
       <!-- 1. 任务看板 -->
       <section class="m-view is-active" data-tab="kanban">
         <div class="m-kpis" id="m-kb-kpis"></div>
@@ -225,6 +237,25 @@
           </form>
         </div>
 
+        <div class="m-card" id="m-update-card">
+          <div class="m-card-head">
+            <h3>版本与自动更新</h3>
+            <span class="m-muted" id="m-app-ver">v2.4.2</span>
+          </div>
+          <p class="m-muted" id="m-upd-status">点「检查更新」查看 GitHub 最新版本；覆盖安装将保留 Supabase 配置与本地数据。</p>
+          <div class="m-upd-prog" id="m-upd-prog" hidden>
+            <div class="m-prog-track"><div class="m-prog-fill" id="m-upd-prog-bar" style="width:0%"></div></div>
+            <span class="m-muted" id="m-upd-prog-txt">准备下载…</span>
+          </div>
+          <div class="m-form-actions m-upd-actions">
+            <label class="m-switch"><input id="m-upd-auto" type="checkbox" checked /><span>启动自动检查</span></label>
+            <div class="m-upd-btns">
+              <button class="m-btn" id="m-btn-upd-check" type="button">检查更新</button>
+              <button class="m-btn m-btn--primary" id="m-btn-upd-install" type="button" hidden>立即更新</button>
+            </div>
+          </div>
+        </div>
+
         <div class="m-card">
           <div class="m-card-head">
             <h3>同步日志</h3>
@@ -271,14 +302,15 @@
             <button class="m-btn m-btn--primary m-btn--full" id="m-v-go-cloud" type="button" hidden>去「云同步」登录</button>
           </div>
           <div class="mv-divider"><span>或者在手机上新建一本</span></div>
-          <form class="m-form" id="m-v-setup-form">
+          <form class="m-form" id="m-v-setup-form" novalidate>
             <div class="mv-pwd-field">
-              <input id="m-v-setup-pwd" type="password" placeholder="设置主密码（至少 6 位）" minlength="6" autocomplete="new-password" required />
+              <input id="m-v-setup-pwd" type="password" placeholder="设置主密码（至少 6 位）" minlength="6" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" required />
               <button class="mv-peek" type="button" data-mv-peek="m-v-setup-pwd" aria-label="显示密码"></button>
             </div>
             <div class="mv-strength" id="m-v-setup-strength" data-level="0"><i></i><span></span></div>
-            <input id="m-v-setup-pwd2" type="password" placeholder="再输一次确认" minlength="6" autocomplete="new-password" required />
+            <input id="m-v-setup-pwd2" type="password" placeholder="再输一次确认" minlength="6" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" required />
             <button class="m-btn m-btn--full" type="submit">创建并解锁</button>
+            <p class="mv-err" id="m-v-setup-err" hidden></p>
           </form>
           <p class="mv-warn">主密码不保存、不上传，忘了就没法找回，请务必记牢。</p>
         </div>
@@ -294,12 +326,13 @@
               <p class="m-muted" id="m-v-lock-meta">输入主密码解密查看</p>
             </div>
           </div>
-          <form class="m-form" id="m-v-unlock-form">
+          <form class="m-form" id="m-v-unlock-form" novalidate>
             <div class="mv-pwd-field">
-              <input id="m-v-unlock-pwd" type="password" placeholder="输入主密码" autocomplete="current-password" required />
+              <input id="m-v-unlock-pwd" type="password" placeholder="输入主密码" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" enterkeyhint="go" required />
               <button class="mv-peek" type="button" data-mv-peek="m-v-unlock-pwd" aria-label="显示密码"></button>
             </div>
             <button class="m-btn m-btn--primary m-btn--full" id="m-v-unlock-btn" type="submit">解锁查看</button>
+            <p class="mv-err" id="m-v-unlock-err" hidden></p>
           </form>
           <button class="m-btn m-btn--full mv-btn-soft" id="m-v-pull-lock" type="button">从云端拉取最新版本</button>
           <p class="m-muted mv-center" id="m-v-lock-tip"></p>

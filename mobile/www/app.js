@@ -9,10 +9,15 @@
  *   - Schema v3：任务看板与项目默认解耦，仅显式勾选「联动项目」才关联
  */
 
+const APP_VERSION = '2.4.2';
+const GITHUB_REPO = 'rayneboy5/hidden-assistant';
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
 const STORAGE = {
   kanban: 'ha.mobile.kanban.v3',
   state: 'ha.mobile.state.v1',
   cloud: 'ha.mobile.cloud.v1',
+  update: 'ha.mobile.update.v1',
 };
 
 const SCHEMA_SQL = `-- 隐藏式个人助手 · Supabase 云同步建表与 RLS 策略
@@ -1500,6 +1505,7 @@ const M_VAULT_BACKUP_KEY = 'ha.mobile.vault.enc.v1.bak';
 const M_VAULT_SCHEMA = 'saint-password-vault/v1';
 const M_VAULT_ITER = 200000;
 const M_VAULT_IDLE_MS = 5 * 60 * 1000;
+const M_VAULT_BG_GRACE_MS = 15 * 1000;
 const M_VAULT_CATS = ['工作系统', '个人账号', '邮箱', '开发工具', '服务器', '其他'];
 const M_VAULT_TONES = {
   工作系统: 'work',
@@ -1531,6 +1537,7 @@ let mvIter = M_VAULT_ITER;
 let mvEntries = null;
 let mvEditingId = null;
 let mvLockTimer = null;
+let mvBgLockTimer = null;
 let mvSyncTimer = null;
 let mvFilterCat = 'ALL';
 let mvBusy = '';
@@ -1652,10 +1659,12 @@ async function adoptRemoteVaultEnv(env) {
     } catch (_) {}
   }
   writeLocalVaultEnv(env);
+  if (mvBusy === 'unlock') return 'kept';
   if (mvKey && env.salt === mvSaltB64 && (Number(env.iter) || M_VAULT_ITER) === mvIter) {
     try {
       const plain = await decryptVaultWithKey(mvKey, env);
       mvEntries = Array.isArray(plain && plain.entries) ? plain.entries : [];
+      if (activeTab === 'vault') renderMobileVault();
       return 'kept';
     } catch (_) {}
   }
@@ -1811,6 +1820,10 @@ function lockMobileVault(toastMsg = '') {
     clearTimeout(mvLockTimer);
     mvLockTimer = null;
   }
+  if (mvBgLockTimer) {
+    clearTimeout(mvBgLockTimer);
+    mvBgLockTimer = null;
+  }
   const had = Boolean(mvKey);
   mvKey = null;
   mvSaltB64 = '';
@@ -1823,8 +1836,17 @@ function lockMobileVault(toastMsg = '') {
     const input = $(sel);
     if (input) input.value = '';
   });
+  setMvError('#m-v-unlock-err', '');
   renderMobileVault();
   if (had && toastMsg) toast(toastMsg);
+}
+
+function setMvError(sel, msg) {
+  const node = $(sel);
+  if (!node) return;
+  const text = String(msg || '').trim();
+  node.textContent = text;
+  node.hidden = !text;
 }
 
 function mvRandomInt(max) {
@@ -2091,7 +2113,7 @@ function renderMobileVaultList() {
     .map(([key, label, n]) => `<button class="mv-cat${mvFilterCat === key ? ' is-on' : ''}" type="button" data-mv-cat="${esc(key)}">${esc(label)}<em>${n}</em></button>`)
     .join('');
   searchEl.closest('.mv-search').hidden = total === 0;
-  countEl.textContent = total ? `共 ${total} 个账号 · 切到后台或 5 分钟不操作自动上锁` : '';
+  countEl.textContent = total ? `共 ${total} 个账号 · 切到后台 15 秒或 5 分钟不操作自动上锁` : '';
 
   if (!total) {
     listEl.innerHTML = `<div class="mv-empty">
@@ -2197,7 +2219,13 @@ function initMobileVault() {
   });
 
   const setupPwd = $('#m-v-setup-pwd');
-  setupPwd.addEventListener('input', () => renderMvStrength('#m-v-setup-strength', setupPwd.value));
+  setupPwd.addEventListener('input', () => {
+    setMvError('#m-v-setup-err', '');
+    renderMvStrength('#m-v-setup-strength', setupPwd.value);
+  });
+  $('#m-v-setup-pwd2').addEventListener('input', () => setMvError('#m-v-setup-err', ''));
+  const unlockPwdInput = $('#m-v-unlock-pwd');
+  unlockPwdInput.addEventListener('input', () => setMvError('#m-v-unlock-err', ''));
   const vePwd = $('#m-ve-pwd');
   vePwd.addEventListener('input', () => renderMvStrength('#m-ve-strength', vePwd.value));
 
@@ -2205,10 +2233,24 @@ function initMobileVault() {
   setupForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (mvBusy) return;
+    setMvError('#m-v-setup-err', '');
     const p1 = setupPwd.value;
     const p2 = $('#m-v-setup-pwd2').value;
-    if (p1.length < 6) return toast('主密码至少 6 位');
-    if (p1 !== p2) return toast('两次输入的主密码不一致');
+    if (p1.length < 6) {
+      setMvError('#m-v-setup-err', '主密码至少需要 6 位');
+      return toast('主密码至少 6 位');
+    }
+    if (p1 !== p2) {
+      setMvError('#m-v-setup-err', '两次输入的主密码不一致');
+      return toast('两次输入的主密码不一致');
+    }
+    if (!window.crypto || !window.crypto.subtle) {
+      const msg = `当前运行环境不支持加密模块（${location.protocol}），请使用正式安装包运行`;
+      setMvError('#m-v-setup-err', msg);
+      return toast(msg);
+    }
+    setupPwd.blur();
+    $('#m-v-setup-pwd2').blur();
     mvBusy = 'setup';
     renderMobileVault();
     try {
@@ -2220,7 +2262,9 @@ function initMobileVault() {
           // 网络不通也允许先建；之后同步时按主密码是否一致处理，不会互相覆盖账号
         }
         if (remote) {
-          toast('云端已经有密码本了：点「从云端拉取密码本」，用电脑端的主密码解锁');
+          const msg = '云端已经有密码本了：请点上方「从云端拉取密码本」，再用电脑端的主密码解锁';
+          setMvError('#m-v-setup-err', msg);
+          toast(msg);
           return;
         }
       }
@@ -2244,20 +2288,37 @@ function initMobileVault() {
       scheduleMobileVaultSync();
       toast('密码本已创建并解锁');
     } catch (err) {
-      toast(`创建失败：${err.message}`);
+      const msg = `创建失败：${(err && err.message) || err}`;
+      setMvError('#m-v-setup-err', msg);
+      toast(msg);
     } finally {
       mvBusy = '';
       renderMobileVault();
     }
   });
 
-  $('#m-v-unlock-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
+  async function submitMobileVaultUnlock() {
     if (mvBusy) return;
+    setMvError('#m-v-unlock-err', '');
     const input = $('#m-v-unlock-pwd');
-    const pwd = input.value;
+    const pwd = input ? input.value : '';
     const env = readLocalVaultEnv();
-    if (!env || !pwd) return;
+    if (!env) {
+      const msg = '本机还没有拉取到密码本密文，请先点「从云端拉取最新版本」';
+      setMvError('#m-v-unlock-err', msg);
+      return toast(msg);
+    }
+    if (!pwd) {
+      const msg = '请先输入主密码';
+      setMvError('#m-v-unlock-err', msg);
+      return toast(msg);
+    }
+    if (!window.crypto || !window.crypto.subtle) {
+      const msg = `当前运行环境不支持 Web Crypto 解密（${location.protocol}），请使用正式安装包运行`;
+      setMvError('#m-v-unlock-err', msg);
+      return toast(msg);
+    }
+    if (input) input.blur();
     mvBusy = 'unlock';
     renderMobileVault();
     try {
@@ -2270,16 +2331,37 @@ function initMobileVault() {
       mvEntries = Array.isArray(plain && plain.entries) ? plain.entries : [];
       mvFilterCat = 'ALL';
       mvRevealed.clear();
-      input.value = '';
-      mvSetPeek(input, false);
+      if (input) {
+        input.value = '';
+        mvSetPeek(input, false);
+      }
+      setMvError('#m-v-unlock-err', '');
       scheduleMobileVaultLock();
+      const mainEl = $('.m-main');
+      if (mainEl) mainEl.scrollTop = 0;
       toast('已解锁');
-    } catch (_) {
-      toast('主密码不正确');
+    } catch (err) {
+      const isWrongPwd = Boolean(err && err.name === 'OperationError');
+      let msg = '';
+      if (isWrongPwd) {
+        msg =
+          pwd !== pwd.trim()
+            ? '主密码不正确（检测到首尾带有空格，请去掉空格重试）'
+            : '主密码不正确（请确认是电脑端「密码本」设置的主密码，注意区分大小写；不是云同步登录密码）';
+      } else {
+        msg = `解锁失败（${(err && err.name) || 'Error'}）：${(err && err.message) || err}`;
+      }
+      setMvError('#m-v-unlock-err', msg);
+      toast(isWrongPwd ? '主密码不正确' : msg);
     } finally {
       mvBusy = '';
       renderMobileVault();
     }
+  }
+
+  $('#m-v-unlock-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitMobileVaultUnlock();
   });
 
   ['#m-v-pull-init', '#m-v-pull-lock', '#m-v-alert-btn'].forEach((sel) => {
@@ -2408,11 +2490,270 @@ function initMobileVault() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      if (mvKey) lockMobileVault();
+      // 手机端输入法切换、系统自动填充弹窗等会触发极短的 hidden，给 15 秒宽限期避免误锁
+      if (mvKey && !mvBgLockTimer) {
+        mvBgLockTimer = setTimeout(() => {
+          mvBgLockTimer = null;
+          if (document.hidden && mvKey) lockMobileVault();
+        }, M_VAULT_BG_GRACE_MS);
+      }
       return;
+    }
+    if (mvBgLockTimer) {
+      clearTimeout(mvBgLockTimer);
+      mvBgLockTimer = null;
     }
     scheduleMobileVaultSync(600);
   });
+}
+
+/* ---------------- 手机端自动检查更新与覆盖安装 ---------------- */
+
+let updPrefs = readJson(STORAGE.update, {
+  autoCheck: true,
+  lastCheckAt: 0,
+  dismissedVersion: '',
+});
+let updLatest = null;
+let updBusy = '';
+let updCurrentVer = APP_VERSION;
+let updProgressHandle = null;
+
+function parseSemver(ver) {
+  const m = String(ver || '')
+    .trim()
+    .replace(/^v/i, '')
+    .match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+  if (!m) return [0, 0, 0];
+  return [Number(m[1]) || 0, Number(m[2]) || 0, Number(m[3]) || 0];
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+function getNativeUpdater() {
+  const cap = window.Capacitor;
+  if (!cap || !cap.Plugins) return null;
+  return cap.Plugins.AppUpdater || null;
+}
+
+function fmtBytesMB(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return '';
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderMobileUpdateUI() {
+  const verEl = $('#m-app-ver');
+  const statusEl = $('#m-upd-status');
+  const autoEl = $('#m-upd-auto');
+  const checkBtn = $('#m-btn-upd-check');
+  const installBtn = $('#m-btn-upd-install');
+  const banner = $('#m-update-banner');
+  const bannerTitle = $('#m-upd-banner-title');
+  const bannerDesc = $('#m-upd-banner-desc');
+  const bannerGo = $('#m-upd-banner-go');
+  if (!verEl || !statusEl) return;
+
+  verEl.textContent = `v${updCurrentVer}`;
+  if (autoEl) autoEl.checked = updPrefs.autoCheck !== false;
+  if (checkBtn) {
+    checkBtn.disabled = Boolean(updBusy);
+    checkBtn.textContent = updBusy === 'check' ? '检查中…' : '检查更新';
+  }
+
+  const hasNew = Boolean(updLatest && compareSemver(updLatest.version, updCurrentVer) > 0);
+  if (installBtn) {
+    installBtn.hidden = !hasNew;
+    installBtn.disabled = updBusy === 'download';
+    installBtn.textContent = updBusy === 'download' ? '下载中…' : hasNew ? `更新到 v${updLatest.version}` : '立即更新';
+  }
+
+  if (hasNew) {
+    const sizeTxt = fmtBytesMB(updLatest.apkSize);
+    statusEl.textContent = `发现新版本 v${updLatest.version}${sizeTxt ? `（${sizeTxt}）` : ''} · 直接覆盖更新，保留 Supabase 配置与本地数据`;
+  } else if (updLatest) {
+    statusEl.textContent = `当前 v${updCurrentVer} 已是最新版本 · 后续新版本可直接覆盖更新，无需重填配置`;
+  } else {
+    statusEl.textContent = '点「检查更新」查看 GitHub 最新版本；正式签名支持直接覆盖安装，保留 Supabase 配置与本地数据。';
+  }
+
+  if (banner) {
+    const showBanner = hasNew && updPrefs.dismissedVersion !== updLatest.version;
+    banner.hidden = !showBanner;
+    if (showBanner) {
+      if (bannerTitle) bannerTitle.textContent = `发现新版本 v${updLatest.version}`;
+      if (bannerDesc) {
+        bannerDesc.textContent =
+          updBusy === 'download' ? '正在下载安装包，完成后自动弹出覆盖安装…' : '直接覆盖安装，保留 Supabase 配置与本地数据';
+      }
+      if (bannerGo) {
+        bannerGo.disabled = updBusy === 'download';
+        bannerGo.textContent = updBusy === 'download' ? '下载中' : '更新';
+      }
+    }
+  }
+}
+
+async function checkMobileUpdate(silent = false) {
+  if (updBusy) return;
+  updBusy = 'check';
+  renderMobileUpdateUI();
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+  try {
+    const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+      headers: { Accept: 'application/vnd.github+json' },
+      signal: controller ? controller.signal : undefined,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const rel = await res.json();
+    const version = String((rel && rel.tag_name) || '').replace(/^v/i, '').trim();
+    const assets = Array.isArray(rel && rel.assets) ? rel.assets : [];
+    const apk =
+      assets.find((a) => a && /\.apk$/i.test(String(a.name || ''))) ||
+      null;
+    if (!version) throw new Error('未获取到有效版本号');
+    updLatest = {
+      version,
+      apkUrl: apk ? String(apk.browser_download_url || '') : '',
+      apkName: apk ? String(apk.name || `HiddenAssistant-${version}.apk`) : `HiddenAssistant-${version}.apk`,
+      apkSize: apk ? Number(apk.size) || 0 : 0,
+      htmlUrl: String((rel && rel.html_url) || `https://github.com/${GITHUB_REPO}/releases/latest`),
+    };
+    updPrefs.lastCheckAt = Date.now();
+    writeJson(STORAGE.update, updPrefs);
+    if (!silent) {
+      if (compareSemver(version, updCurrentVer) > 0) {
+        toast(`发现新版本 v${version}，可一键覆盖更新`);
+      } else {
+        toast(`当前 v${updCurrentVer} 已是最新版本`);
+      }
+    }
+  } catch (err) {
+    if (!silent) {
+      const msg = err && err.name === 'AbortError' ? '检查更新超时，请确认网络可访问 GitHub' : `检查更新失败：${(err && err.message) || err}`;
+      toast(msg);
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
+    updBusy = '';
+    renderMobileUpdateUI();
+  }
+}
+
+async function startMobileUpdate() {
+  if (!updLatest || updBusy === 'download') return;
+  const targetUrl = updLatest.apkUrl || updLatest.htmlUrl;
+  if (!targetUrl) return toast('未找到新版本安装包地址');
+
+  const nativeUpdater = getNativeUpdater();
+  if (!nativeUpdater || typeof nativeUpdater.downloadAndInstall !== 'function' || !updLatest.apkUrl) {
+    window.open(targetUrl, '_blank', 'noopener');
+    toast('已打开下载页，下载完成后点安装包即可直接覆盖更新');
+    return;
+  }
+
+  const progBox = $('#m-upd-prog');
+  const progBar = $('#m-upd-prog-bar');
+  const progTxt = $('#m-upd-prog-txt');
+  updBusy = 'download';
+  if (progBox) progBox.hidden = false;
+  if (progBar) progBar.style.width = '4%';
+  if (progTxt) progTxt.textContent = '正在连接 GitHub 下载安装包…';
+  renderMobileUpdateUI();
+
+  try {
+    if (updProgressHandle && typeof updProgressHandle.remove === 'function') {
+      try {
+        await updProgressHandle.remove();
+      } catch (_) {}
+      updProgressHandle = null;
+    }
+    if (typeof nativeUpdater.addListener === 'function') {
+      updProgressHandle = await nativeUpdater.addListener('downloadProgress', (info) => {
+        const pct = Math.max(0, Math.min(100, Number(info && info.percent) || 0));
+        if (progBar) progBar.style.width = `${pct}%`;
+        if (progTxt) {
+          const dl = fmtBytesMB(info && info.downloaded);
+          const tot = fmtBytesMB(info && info.total);
+          progTxt.textContent = tot ? `正在下载 ${pct}%（${dl} / ${tot}）` : `正在下载 ${dl || `${pct}%`}…`;
+        }
+      });
+    }
+    const res = await nativeUpdater.downloadAndInstall({
+      url: updLatest.apkUrl,
+      fileName: `HiddenAssistant-${updLatest.version}.apk`,
+    });
+    if (res && res.needsPermission) {
+      if (progTxt) progTxt.textContent = '安装包已就绪：请在系统设置中允许「安装未知应用」，返回后再点「更新」即可直接覆盖';
+      toast('请在系统设置中允许安装未知应用，返回后再点一次更新');
+    } else {
+      if (progBar) progBar.style.width = '100%';
+      if (progTxt) progTxt.textContent = '已调起系统覆盖安装，请点击「更新 / 安装」完成升级';
+      toast('已调起覆盖安装，保留全部数据与配置');
+    }
+  } catch (err) {
+    const msg = (err && err.message) || String(err || '下载失败');
+    if (progTxt) progTxt.textContent = `应用内下载失败（${msg}），已改用浏览器打开下载`;
+    toast('应用内下载失败，改用浏览器打开');
+    window.open(targetUrl, '_blank', 'noopener');
+  } finally {
+    updBusy = '';
+    renderMobileUpdateUI();
+  }
+}
+
+function initMobileUpdater() {
+  const nativeUpdater = getNativeUpdater();
+  if (nativeUpdater && typeof nativeUpdater.getAppInfo === 'function') {
+    nativeUpdater
+      .getAppInfo()
+      .then((info) => {
+        if (info && info.versionName && /^\d+\.\d+/.test(String(info.versionName))) {
+          updCurrentVer = String(info.versionName);
+          renderMobileUpdateUI();
+        }
+      })
+      .catch(() => {});
+  }
+
+  const autoEl = $('#m-upd-auto');
+  if (autoEl) {
+    autoEl.addEventListener('change', () => {
+      updPrefs.autoCheck = autoEl.checked;
+      writeJson(STORAGE.update, updPrefs);
+    });
+  }
+  const checkBtn = $('#m-btn-upd-check');
+  if (checkBtn) checkBtn.addEventListener('click', () => checkMobileUpdate(false));
+  const installBtn = $('#m-btn-upd-install');
+  if (installBtn) installBtn.addEventListener('click', () => startMobileUpdate());
+  const bannerGo = $('#m-upd-banner-go');
+  if (bannerGo) bannerGo.addEventListener('click', () => startMobileUpdate());
+  const bannerClose = $('#m-upd-banner-close');
+  if (bannerClose) {
+    bannerClose.addEventListener('click', () => {
+      if (updLatest) {
+        updPrefs.dismissedVersion = updLatest.version;
+        writeJson(STORAGE.update, updPrefs);
+      }
+      renderMobileUpdateUI();
+    });
+  }
+
+  renderMobileUpdateUI();
+  if (updPrefs.autoCheck !== false && Date.now() - (Number(updPrefs.lastCheckAt) || 0) >= UPDATE_CHECK_INTERVAL_MS) {
+    setTimeout(() => {
+      checkMobileUpdate(true).catch(() => {});
+    }, 4000);
+  }
 }
 
 /* ---------------- 启动 ---------------- */
@@ -2445,6 +2786,7 @@ function setupServiceWorker() {
 
 function boot() {
   initMobileVault();
+  initMobileUpdater();
   applyTheme(wbState.theme);
   renderAll();
   setupServiceWorker();

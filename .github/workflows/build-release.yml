@@ -84,43 +84,59 @@ jobs:
         working-directory: mobile
         run: npx cap add android
 
-      - name: Configure Android icon and permissions
+      - name: Prepare Android signing keystore (if configured)
+        id: signing
         working-directory: mobile
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          python3 - << 'EOF'
-          import os, shutil
-          icon_src = 'www/icon.png'
-          res_root = 'android/app/src/main/res'
-          for d in os.listdir(res_root):
-              if d.startswith('mipmap-'):
-                  target_dir = os.path.join(res_root, d)
-                  for name in ('ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png'):
-                      p = os.path.join(target_dir, name)
-                      if os.path.exists(p):
-                          shutil.copy2(icon_src, p)
-          manifest = 'android/app/src/main/AndroidManifest.xml'
-          with open(manifest, encoding='utf-8') as f:
-              xml = f.read()
-          if 'android.permission.INTERNET' not in xml:
-              xml = xml.replace('<application', '<uses-permission android:name="android.permission.INTERNET" />\n    <application', 1)
-              with open(manifest, 'w', encoding='utf-8') as f:
-                  f.write(xml)
-          EOF
+          if [ -n "$ANDROID_KEYSTORE_B64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > android/app/release.keystore
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "Release signing keystore prepared (direct overwrite-update enabled)."
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_* secrets not configured; falling back to debug signing (requires uninstall before update)."
+          fi
+
+      - name: Configure Android icon, updater plugin, version, and signing
+        working-directory: mobile
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: node scripts/configure-android.js
 
       - name: Sync Capacitor Android
         working-directory: mobile
         run: npx cap sync android
 
-      - name: Build Debug APK
+      - name: Build Android APK
         working-directory: mobile/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
+            ./gradlew assembleRelease
+          else
+            ./gradlew assembleDebug
+          fi
 
       - name: Collect APK
         run: |
           mkdir -p dist-android
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk dist-android/HiddenAssistant-android.apk
+          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
+            cp mobile/android/app/build/outputs/apk/release/app-release.apk dist-android/HiddenAssistant-android.apk
+          else
+            cp mobile/android/app/build/outputs/apk/debug/app-debug.apk dist-android/HiddenAssistant-android.apk
+          fi
+          keytool -printcert -jarfile dist-android/HiddenAssistant-android.apk | grep -E "Owner:|SHA256:" || true
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@v4
