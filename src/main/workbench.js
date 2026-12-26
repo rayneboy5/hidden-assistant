@@ -146,16 +146,25 @@ function createWorkbench(options) {
 
   function enrichKanbanSnap(snap) {
     if (!snap || !Array.isArray(snap.projects)) return snap;
+    const scanCfg = projectScanner.getScanConfig(app);
+    const curDeviceId = scanCfg.deviceId;
     return {
       ...snap,
+      currentDevice: {
+        deviceId: curDeviceId,
+        deviceName: scanCfg.deviceName,
+        scanRoots: scanCfg.scanRoots,
+      },
       projects: snap.projects.map((p) => {
-        const dirPath = String((p && p.dirPath) || '').trim();
+        const devEntry = p && p.devices && p.devices[curDeviceId];
+        const dirPath = String((devEntry && devEntry.dirPath) || (p && p.dirPath) || '').trim();
         const dirExists = Boolean(dirPath && fs.existsSync(dirPath));
         const quick = dirExists
           ? projectGitSyncApi.inspectProjectQuickSyncMeta(dirPath)
           : { hasGit: false, hasRemote: false, remoteUrl: '', branch: '', hasHandoff: false };
         return {
           ...p,
+          dirPath,
           gitSync: {
             dirExists,
             hasGit: quick.hasGit,
@@ -444,8 +453,7 @@ function createWorkbench(options) {
 
   function scanAndMergeProjects(options) {
     const optsScan = options || {};
-    const rootDir = optsScan.rootDir || projectScanner.getProjectsRoot(app);
-    const res = projectScanner.scanProjectsDir(rootDir);
+    const res = projectScanner.scanConfiguredRoots(app, optsScan);
     if (res.ok && optsScan.merge !== false) {
       const cur = kanbanStore.load();
       const merged = projectScanner.mergeScannedIntoKanban(cur, res);
@@ -457,7 +465,6 @@ function createWorkbench(options) {
     lastAutoScanAt = Date.now();
     return {
       ...res,
-      rootDir,
       kanban: enrichKanbanSnap(kanbanStore.load()),
     };
   }
@@ -772,8 +779,79 @@ function createWorkbench(options) {
       if (!picked || picked.canceled || !picked.filePaths.length) {
         return { ok: false, canceled: true };
       }
-      const nextRoot = projectScanner.setProjectsRoot(app, picked.filePaths[0]);
-      return scanAndMergeProjects({ rootDir: nextRoot, merge: true });
+      projectScanner.setProjectsRoot(app, picked.filePaths[0]);
+      return scanAndMergeProjects({ merge: true });
+    });
+
+    ipcMain.handle('workbench:projects-config-get', () => ({
+      ok: true,
+      config: projectScanner.getScanConfig(app),
+      rules: projectScanner.getRulesSummary(),
+    }));
+
+    ipcMain.handle('workbench:projects-config-save', (_event, patch) => {
+      try {
+        const config = projectScanner.saveScanConfig(app, patch || {});
+        const scan = scanAndMergeProjects({ merge: true });
+        return { ok: true, config, rules: projectScanner.getRulesSummary(), scan };
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '保存扫描规则失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:projects-add-root', async (event) => {
+      const target = BrowserWindow.fromWebContents(event.sender);
+      const picked = await dialog.showOpenDialog(target && !target.isDestroyed() ? target : undefined, {
+        title: '添加本地项目扫描目录',
+        buttonLabel: '添加到扫描列表',
+        defaultPath: projectScanner.getProjectsRoot(app),
+        properties: ['openDirectory'],
+      });
+      if (!picked || picked.canceled || !picked.filePaths.length) {
+        return { ok: false, canceled: true };
+      }
+      const config = projectScanner.addScanRoot(app, picked.filePaths[0]);
+      const scan = scanAndMergeProjects({ merge: true });
+      return { ok: true, config, scan };
+    });
+
+    ipcMain.handle('workbench:projects-report', (_event, options) => {
+      try {
+        const cur = kanbanStore.load();
+        const report = projectScanner.buildProgressReport(cur, options || {});
+        return { ok: true, report };
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '生成进度汇报失败' };
+      }
+    });
+
+    ipcMain.handle('workbench:projects-export-report', async (event, payload) => {
+      const req = payload || {};
+      const format = req.format === 'csv' ? 'csv' : (req.format === 'copy' ? 'copy' : 'md');
+      try {
+        const cur = kanbanStore.load();
+        const report = projectScanner.buildProgressReport(cur, req.options || {});
+        if (format === 'copy') {
+          clipboard.writeText(report.markdown);
+          return { ok: true, copied: true };
+        }
+        const target = BrowserWindow.fromWebContents(event.sender);
+        const dateTag = new Date().toISOString().slice(0, 10);
+        const saved = await dialog.showSaveDialog(target && !target.isDestroyed() ? target : undefined, {
+          title: format === 'csv' ? '导出项目进度明细表 (CSV)' : '导出项目汇总进度汇报 (Markdown)',
+          defaultPath: format === 'csv' ? `项目进度汇总-${dateTag}.csv` : `项目进度汇报-${dateTag}.md`,
+          filters: format === 'csv'
+            ? [{ name: 'CSV 表格', extensions: ['csv'] }]
+            : [{ name: 'Markdown 文档', extensions: ['md'] }],
+        });
+        if (!saved || saved.canceled || !saved.filePath) {
+          return { ok: false, canceled: true };
+        }
+        fs.writeFileSync(saved.filePath, format === 'csv' ? report.csv : report.markdown, 'utf8');
+        return { ok: true, filePath: saved.filePath };
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || '导出汇报失败' };
+      }
     });
 
     ipcMain.handle('workbench:project-init-bridge', (_event, payload) => {

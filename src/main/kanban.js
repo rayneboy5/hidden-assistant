@@ -137,6 +137,23 @@ function normalizeProject(raw) {
       : [];
   const toReports = (arr) =>
     Array.isArray(arr) ? arr.map(normalizeReport).filter((r) => Boolean(r.path)) : [];
+  const toDevices = (map) => {
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(map)) {
+      if (!v || typeof v !== 'object') continue;
+      const devId = String(v.deviceId || k || '').trim();
+      if (!devId) continue;
+      out[devId] = {
+        deviceId: devId,
+        deviceName: String(v.deviceName || devId).trim().slice(0, 60),
+        dirPath: String(v.dirPath || '').trim(),
+        lastScanAt: String(v.lastScanAt || '').trim(),
+        updatedAt: String(v.updatedAt || '').trim(),
+      };
+    }
+    return out;
+  };
   return {
     id: String(src.id || '').trim() || code || makeProjectId(),
     code,
@@ -154,6 +171,9 @@ function normalizeProject(raw) {
     hasBridgeFile: Boolean(src.hasBridgeFile),
     gitRemoteUrl: String(src.gitRemoteUrl || '').trim(),
     source: src.source === 'local-scan' ? 'local-scan' : 'manual',
+    detectedBy: String(src.detectedBy || '').trim(),
+    lastDevice: String(src.lastDevice || '').trim(),
+    devices: toDevices(src.devices),
     subtasks: toSubtasks(src.subtasks),
     reports: toReports(src.reports),
   };

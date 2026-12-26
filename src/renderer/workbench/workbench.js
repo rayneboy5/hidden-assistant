@@ -498,6 +498,32 @@ const el = {
   btnPsyncBakFull: $('#btn-psync-bak-full'),
   btnPsyncOpenLp: $('#btn-psync-open-lp'),
   btnPsyncOpenBak: $('#btn-psync-open-bak'),
+
+  /* 扫描规则与跨电脑项目汇报 */
+  projDeviceTabs: $('#proj-device-tabs'),
+  btnProjRules: $('#btn-proj-rules'),
+  btnProjReport: $('#btn-proj-report'),
+  projRulesModal: $('#proj-rules-modal'),
+  btnPrClose: $('#btn-pr-close'),
+  btnPrCancel: $('#btn-pr-cancel'),
+  projRulesForm: $('#proj-rules-form'),
+  prDeviceName: $('#pr-device-name'),
+  prRootsList: $('#pr-roots-list'),
+  btnPrAddRoot: $('#btn-pr-add-root'),
+  prParseMd: $('#pr-parse-md'),
+  prParseHandoff: $('#pr-parse-handoff'),
+  prIgnoreDirs: $('#pr-ignore-dirs'),
+  prRulesDoc: $('#pr-rules-doc'),
+  projReportModal: $('#proj-report-modal'),
+  btnPrpClose: $('#btn-prp-close'),
+  prpDevice: $('#prp-device'),
+  prpWindow: $('#prp-window'),
+  prpStatus: $('#prp-status'),
+  prpKpis: $('#prp-kpis'),
+  prpPreview: $('#prp-preview'),
+  btnPrpCopy: $('#btn-prp-copy'),
+  btnPrpExportMd: $('#btn-prp-export-md'),
+  btnPrpExportCsv: $('#btn-prp-export-csv'),
 };
 
 /* ---------------- 工具 ---------------- */
@@ -618,9 +644,61 @@ function renderFeatured() {
   });
 }
 
+let projDeviceFilter = 'ALL';
+
+function projectDeviceNames(p) {
+  const names = [];
+  if (p && p.devices && typeof p.devices === 'object') {
+    Object.values(p.devices).forEach((d) => {
+      const n = String((d && d.deviceName) || '').trim();
+      if (n && !names.includes(n)) names.push(n);
+    });
+  }
+  if (!names.length && p && p.lastDevice) names.push(String(p.lastDevice).trim());
+  return names;
+}
+
 function renderProjects() {
-  const kbProjects = kanbanData && Array.isArray(kanbanData.projects) ? kanbanData.projects : [];
+  const allKbProjects = kanbanData && Array.isArray(kanbanData.projects) ? kanbanData.projects : [];
   const archived = kanbanData && Array.isArray(kanbanData.archived) ? kanbanData.archived : [];
+
+  const allDevices = [];
+  allKbProjects.forEach((p) => {
+    projectDeviceNames(p).forEach((n) => {
+      if (!allDevices.includes(n)) allDevices.push(n);
+    });
+  });
+  const hasUnbound = allKbProjects.some((p) => projectDeviceNames(p).length === 0);
+  if (projDeviceFilter !== 'ALL' && projDeviceFilter !== 'UNBOUND' && !allDevices.includes(projDeviceFilter)) {
+    projDeviceFilter = 'ALL';
+  }
+  if (el.projDeviceTabs) {
+    if (allDevices.length > 0) {
+      el.projDeviceTabs.hidden = false;
+      const tabs = [
+        `<button class="rem-tab ${projDeviceFilter === 'ALL' ? 'is-on' : ''}" data-proj-dev="ALL" type="button">全部电脑 (${allKbProjects.length})</button>`,
+        ...allDevices.map((dn) => {
+          const cnt = allKbProjects.filter((p) => projectDeviceNames(p).includes(dn)).length;
+          return `<button class="rem-tab ${projDeviceFilter === dn ? 'is-on' : ''}" data-proj-dev="${escapeHtml(dn)}" type="button">${escapeHtml(dn)} (${cnt})</button>`;
+        }),
+      ];
+      if (hasUnbound) {
+        const uCnt = allKbProjects.filter((p) => projectDeviceNames(p).length === 0).length;
+        tabs.push(`<button class="rem-tab ${projDeviceFilter === 'UNBOUND' ? 'is-on' : ''}" data-proj-dev="UNBOUND" type="button">云端/手工台账 (${uCnt})</button>`);
+      }
+      el.projDeviceTabs.innerHTML = tabs.join('');
+    } else {
+      el.projDeviceTabs.hidden = true;
+    }
+  }
+
+  const kbProjects = allKbProjects.filter((p) => {
+    if (projDeviceFilter === 'ALL') return true;
+    const names = projectDeviceNames(p);
+    if (projDeviceFilter === 'UNBOUND') return names.length === 0;
+    return names.includes(projDeviceFilter);
+  });
+
   const doingCount = kbProjects.filter((p) => p.status === '进行中').length;
   const talkCount = kbProjects.filter((p) => p.status === '洽谈').length;
   const totalReports = kbProjects.reduce((sum, p) => sum + ((p.reports || []).length), 0);
@@ -680,6 +758,10 @@ function renderProjects() {
           const handoffBadge = dirOk && gs && gs.hasHandoff
             ? '<span class="proj-git-badge is-handoff" title="已维护 .ai-handoff 跨电脑多 Agent 交接记忆">AI交接就绪</span>'
             : '';
+          const devNames = projectDeviceNames(p);
+          const deviceBadge = devNames.length
+            ? `<span class="proj-device-badge" title="来源设备：${escapeHtml(devNames.join(' / '))}">${escapeHtml(devNames.join(' · '))}</span>`
+            : '';
 
           return `<article class="card proj-kb-card">
             <div class="kb-pcard-head">
@@ -688,6 +770,7 @@ function renderProjects() {
                 <span>${escapeHtml(p.name)}</span>
               </div>
               <div class="kb-pcard-badges">
+                ${deviceBadge}
                 ${bridgeBadge}
                 ${gitBadge}
                 ${handoffBadge}
@@ -2736,7 +2819,11 @@ async function scanLocalProjects({ showToast = false } = {}) {
     }
     if (el.projScanRootHint && res) {
       if (res.ok) {
-        el.projScanRootHint.textContent = `扫描目录：${res.rootDir}（共 ${res.totalDirs || 0} 个项目目录，已建对接文件 ${res.bridgeCount || 0} 个）`;
+        const rootsCnt = Array.isArray(res.scanRoots) ? res.scanRoots.length : 1;
+        const devLabel = res.deviceName ? `本机：${res.deviceName} · ` : '';
+        const rootText = rootsCnt > 1 ? `${res.rootDir} 等 ${rootsCnt} 个目录` : res.rootDir;
+        const mdNote = res.markdownCount ? `，MD 清单识别 ${res.markdownCount} 个` : '';
+        el.projScanRootHint.textContent = `${devLabel}扫描目录：${rootText}（共 ${res.totalDirs || 0} 个项目，已对接 ${res.bridgeCount || 0} 个${mdNote}）`;
       } else {
         el.projScanRootHint.textContent = `扫描目录：${res.rootDir || 'D:\\AI项目'}（${res.error || '目录不可用'}）`;
       }
@@ -4248,6 +4335,14 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (el.imgLightbox && !el.imgLightbox.hidden) {
       closeLightbox();
+      return;
+    }
+    if (el.projReportModal && !el.projReportModal.hidden) {
+      el.projReportModal.hidden = true;
+      return;
+    }
+    if (el.projRulesModal && !el.projRulesModal.hidden) {
+      el.projRulesModal.hidden = true;
       return;
     }
     if (el.projSyncModal && !el.projSyncModal.hidden) {
@@ -6129,6 +6224,223 @@ function initPasswordVaultUi() {
   }
 
   loadVaultStatus();
+  initProjectRulesAndReportUi();
+}
+
+/* ---------------- 项目扫描规则与跨电脑进度汇报 ---------------- */
+
+let projRulesRootsDraft = [];
+
+function renderScanRootsDraft() {
+  if (!el.prRootsList) return;
+  if (!projRulesRootsDraft.length) {
+    el.prRootsList.innerHTML = '<div class="empty">暂未配置目录</div>';
+    return;
+  }
+  el.prRootsList.innerHTML = projRulesRootsDraft
+    .map(
+      (dir, idx) => `<div class="proj-root-item">
+        <span>${escapeHtml(dir)}</span>
+        ${projRulesRootsDraft.length > 1 ? `<button class="ghost-btn" type="button" data-pr-rm-root="${idx}">移除</button>` : '<span class="card-hint">默认主目录</span>'}
+      </div>`
+    )
+    .join('');
+}
+
+async function openProjectRulesModal() {
+  if (!needBridge('查看扫描规则') || !bridge.projectsConfigGet) return;
+  const res = await bridge.projectsConfigGet();
+  if (!res || !res.ok || !res.config) {
+    toast((res && res.error) || '读取扫描规则失败');
+    return;
+  }
+  const cfg = res.config;
+  projRulesRootsDraft = Array.isArray(cfg.scanRoots) ? [...cfg.scanRoots] : [];
+  if (el.prDeviceName) el.prDeviceName.value = cfg.deviceName || '';
+  if (el.prParseMd) el.prParseMd.checked = cfg.parseMarkdownTasks !== false;
+  if (el.prParseHandoff) el.prParseHandoff.checked = cfg.parseHandoffDocs !== false;
+  if (el.prIgnoreDirs) el.prIgnoreDirs.value = (cfg.ignoreDirs || []).join(', ');
+  renderScanRootsDraft();
+
+  if (el.prRulesDoc && Array.isArray(res.rules)) {
+    el.prRulesDoc.innerHTML = res.rules
+      .map(
+        (r) => `<div class="proj-rule-item">
+          <strong>${escapeHtml(r.tier)}（${escapeHtml(r.files)}）</strong>
+          <span>${escapeHtml(r.rule)}</span>
+        </div>`
+      )
+      .join('');
+  }
+  if (el.projRulesModal) el.projRulesModal.hidden = false;
+}
+
+function getReportFilterOptions() {
+  return {
+    deviceFilter: el.prpDevice ? el.prpDevice.value : 'ALL',
+    windowDays: el.prpWindow ? Number(el.prpWindow.value) || 0 : 0,
+    statusFilter: el.prpStatus ? el.prpStatus.value : 'ALL',
+  };
+}
+
+async function refreshProjectReportModal(populateDevices = false) {
+  if (!bridge || !bridge.projectsReport) return;
+  const res = await bridge.projectsReport(getReportFilterOptions());
+  if (!res || !res.ok || !res.report) {
+    toast((res && res.error) || '生成进度汇报失败');
+    return;
+  }
+  const rep = res.report;
+  if (populateDevices && el.prpDevice) {
+    const prevVal = el.prpDevice.value || 'ALL';
+    const opts = [
+      '<option value="ALL">全部电脑汇总</option>',
+      ...(rep.devices || []).map((dn) => `<option value="${escapeHtml(dn)}">仅看设备：${escapeHtml(dn)}</option>`),
+      '<option value="UNBOUND">仅看云端/手工台账</option>',
+    ];
+    el.prpDevice.innerHTML = opts.join('');
+    el.prpDevice.value = Array.from(el.prpDevice.options).some((o) => o.value === prevVal) ? prevVal : 'ALL';
+  }
+  if (el.prpKpis && rep.stats) {
+    const s = rep.stats;
+    el.prpKpis.innerHTML = [
+      kpiNode('汇总项目', String(s.total), `均进度 ${s.avgProgress}%`),
+      kpiNode('已完成 / 进行中', `${s.doneCount} / ${s.doingCount}`, `洽谈 ${s.talkCount}`),
+      kpiNode('子任务完成', `${s.doneSubs}/${s.totalSubs}`, `对接文件 ${s.bridgedCount}`),
+      kpiNode('卡点 / 个人待办', `${s.blockedCount} / ${s.openPersonalCount}`, '需推进关注'),
+    ].join('');
+  }
+  if (el.prpPreview) el.prpPreview.value = rep.markdown || '';
+}
+
+function initProjectRulesAndReportUi() {
+  if (el.projDeviceTabs) {
+    el.projDeviceTabs.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-proj-dev]');
+      if (!btn) return;
+      projDeviceFilter = btn.dataset.projDev || 'ALL';
+      renderProjects();
+    });
+  }
+
+  if (el.btnProjRules) {
+    el.btnProjRules.addEventListener('click', () => openProjectRulesModal());
+  }
+  const closeRules = () => {
+    if (el.projRulesModal) el.projRulesModal.hidden = true;
+  };
+  if (el.btnPrClose) el.btnPrClose.addEventListener('click', closeRules);
+  if (el.btnPrCancel) el.btnPrCancel.addEventListener('click', closeRules);
+  if (el.projRulesModal) {
+    el.projRulesModal.addEventListener('click', (event) => {
+      if (event.target === el.projRulesModal) closeRules();
+    });
+  }
+
+  if (el.btnPrAddRoot) {
+    el.btnPrAddRoot.addEventListener('click', async () => {
+      if (!needBridge('添加扫描目录') || !bridge.projectsAddRoot) return;
+      const res = await bridge.projectsAddRoot();
+      if (!res || res.canceled) return;
+      if (res.ok && res.config) {
+        projRulesRootsDraft = [...(res.config.scanRoots || [])];
+        renderScanRootsDraft();
+        if (res.scan && res.scan.kanban) {
+          kanbanData = res.scan.kanban;
+          renderKanban();
+          renderProjects();
+        }
+        toast('已添加目录并完成扫描');
+      } else {
+        toast((res && res.error) || '添加目录失败');
+      }
+    });
+  }
+
+  if (el.prRootsList) {
+    el.prRootsList.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-pr-rm-root]');
+      if (!btn) return;
+      const idx = Number(btn.dataset.prRmRoot);
+      if (!Number.isInteger(idx) || projRulesRootsDraft.length <= 1) return;
+      projRulesRootsDraft.splice(idx, 1);
+      renderScanRootsDraft();
+    });
+  }
+
+  if (el.projRulesForm) {
+    el.projRulesForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!needBridge('保存扫描规则') || !bridge.projectsConfigSave) return;
+      const ignoreDirs = (el.prIgnoreDirs ? el.prIgnoreDirs.value : '')
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await bridge.projectsConfigSave({
+        deviceName: el.prDeviceName ? el.prDeviceName.value.trim() : '',
+        scanRoots: projRulesRootsDraft,
+        parseMarkdownTasks: Boolean(el.prParseMd && el.prParseMd.checked),
+        parseHandoffDocs: Boolean(el.prParseHandoff && el.prParseHandoff.checked),
+        ignoreDirs,
+      });
+      if (res && res.ok) {
+        if (res.scan && res.scan.kanban) {
+          kanbanData = res.scan.kanban;
+          renderKanban();
+          renderProjects();
+        }
+        closeRules();
+        toast(`规则已保存，共扫描 ${res.scan ? res.scan.totalDirs || 0 : 0} 个项目`);
+      } else {
+        toast((res && res.error) || '保存规则失败');
+      }
+    });
+  }
+
+  if (el.btnProjReport) {
+    el.btnProjReport.addEventListener('click', async () => {
+      if (!needBridge('生成进度汇报')) return;
+      if (el.projReportModal) el.projReportModal.hidden = false;
+      await refreshProjectReportModal(true);
+    });
+  }
+  if (el.btnPrpClose) {
+    el.btnPrpClose.addEventListener('click', () => {
+      if (el.projReportModal) el.projReportModal.hidden = true;
+    });
+  }
+  if (el.projReportModal) {
+    el.projReportModal.addEventListener('click', (event) => {
+      if (event.target === el.projReportModal) el.projReportModal.hidden = true;
+    });
+  }
+  [el.prpDevice, el.prpWindow, el.prpStatus].forEach((sel) => {
+    if (sel) sel.addEventListener('change', () => refreshProjectReportModal(false));
+  });
+
+  if (el.btnPrpCopy) {
+    el.btnPrpCopy.addEventListener('click', async () => {
+      if (!bridge || !bridge.projectsExportReport) return;
+      const res = await bridge.projectsExportReport({ format: 'copy', options: getReportFilterOptions() });
+      toast(res && res.ok ? '已复制跨电脑进度汇报（Markdown）到剪贴板' : (res && res.error) || '复制失败');
+    });
+  }
+  if (el.btnPrpExportMd) {
+    el.btnPrpExportMd.addEventListener('click', async () => {
+      if (!bridge || !bridge.projectsExportReport) return;
+      const res = await bridge.projectsExportReport({ format: 'md', options: getReportFilterOptions() });
+      if (res && res.canceled) return;
+      toast(res && res.ok ? '已导出 Markdown 进度汇报' : (res && res.error) || '导出失败');
+    });
+  }
+  if (el.btnPrpExportCsv) {
+    el.btnPrpExportCsv.addEventListener('click', async () => {
+      if (!bridge || !bridge.projectsExportReport) return;
+      const res = await bridge.projectsExportReport({ format: 'csv', options: getReportFilterOptions() });
+      if (res && res.canceled) return;
+      toast(res && res.ok ? '已导出 CSV 项目进度明细表' : (res && res.error) || '导出失败');
+    });
+  }
 }
 
 if (document.readyState === 'loading') {

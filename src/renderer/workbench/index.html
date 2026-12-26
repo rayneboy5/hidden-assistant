@@ -412,6 +412,8 @@
               <p id="proj-scan-root-hint">自动扫描本地项目目录（默认 D:\AI项目）并读取 workbench-project.json 对接进度，与「任务看板」独立。</p>
             </div>
             <div class="rem-actions">
+              <button class="ghost-btn" id="btn-proj-rules" type="button">扫描规则</button>
+              <button class="ghost-btn" id="btn-proj-report" type="button">汇总汇报</button>
               <button class="ghost-btn" id="btn-proj-gitee-cfg" type="button">Gitee 账号</button>
               <button class="ghost-btn" id="btn-proj-gitee-cloud" type="button">从 Gitee 拉取项目</button>
               <button class="ghost-btn" id="btn-proj-scan" type="button">扫描项目目录</button>
@@ -449,6 +451,7 @@
           </form>
 
           <div class="kpis" id="proj-kpis"></div>
+          <div class="proj-device-tabs" id="proj-device-tabs" hidden></div>
           <div class="project-list" id="project-list"></div>
 
           <details class="card kb-arch-box" id="proj-archived-wrap">
@@ -1639,6 +1642,90 @@
         </div>
 
         <p class="vault-modal-tip">安全说明：人脸解锁启用后，派生密钥将由 Windows 系统 DPAPI 加密保护并仅存于本机，不会同步到云端。随时可切回主密码或删除已录入的人脸。</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 项目扫描规则与多电脑设置弹层 -->
+  <div class="kte-modal" id="proj-rules-modal" hidden>
+    <div class="kte-modal-card proj-wide-modal">
+      <header class="card-head">
+        <h2>本地项目扫描规则与多电脑身份</h2>
+        <button class="ghost-btn" id="btn-pr-close" type="button">关闭</button>
+      </header>
+      <form class="cloud-form" id="proj-rules-form">
+        <label class="cloud-field">
+          <span>本机设备别名（跨电脑同步后用于区分“家里电脑 / 办公电脑 / 云电脑”）</span>
+          <input id="pr-device-name" type="text" placeholder="例如：家里电脑 / 合肥办公机 / 云电脑" maxlength="60" required />
+        </label>
+
+        <div class="cloud-field">
+          <div class="proj-rules-row-head">
+            <span>本机扫描目录列表（仅存本机，不同电脑可配各自不同路径）</span>
+            <button class="ghost-btn" id="btn-pr-add-root" type="button">+ 添加扫描目录</button>
+          </div>
+          <div class="proj-roots-list" id="pr-roots-list"></div>
+        </div>
+
+        <div class="cloud-form-2col">
+          <label class="cloud-check-item">
+            <input type="checkbox" id="pr-parse-md" checked />
+            <span>自动提取 Markdown 清单（<code>- [x] / - [ ]</code>）</span>
+          </label>
+          <label class="cloud-check-item">
+            <input type="checkbox" id="pr-parse-handoff" checked />
+            <span>读取 <code>.ai-handoff</code> 跨机交接单</span>
+          </label>
+        </div>
+
+        <label class="cloud-field">
+          <span>忽略目录名（逗号分隔）</span>
+          <input id="pr-ignore-dirs" type="text" placeholder="node_modules, .git, dist, build..." maxlength="300" />
+        </label>
+
+        <div class="proj-rules-doc" id="pr-rules-doc"></div>
+
+        <div class="cloud-btn-row">
+          <button class="ghost-btn" id="btn-pr-cancel" type="button">取消</button>
+          <button class="primary-btn" type="submit">保存规则并立即扫描</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 跨电脑项目汇总与进度汇报弹层 -->
+  <div class="kte-modal" id="proj-report-modal" hidden>
+    <div class="kte-modal-card proj-wide-modal">
+      <header class="card-head">
+        <h2>跨电脑项目汇总与进度汇报</h2>
+        <button class="ghost-btn" id="btn-prp-close" type="button">关闭</button>
+      </header>
+      <div class="cloud-form">
+        <div class="proj-report-filters">
+          <select id="prp-device" class="setting-select">
+            <option value="ALL">全部电脑汇总</option>
+          </select>
+          <select id="prp-window" class="setting-select">
+            <option value="0">全盘在管项目</option>
+            <option value="7">近 7 天更新</option>
+            <option value="30">近 30 天更新</option>
+          </select>
+          <select id="prp-status" class="setting-select">
+            <option value="ALL">全部状态</option>
+            <option value="ACTIVE">仅看未完成（进行中/洽谈）</option>
+            <option value="BLOCKED">仅看有卡点项目</option>
+          </select>
+        </div>
+        <div class="kpis proj-report-kpis" id="prp-kpis"></div>
+        <label class="cloud-field">
+          <span>汇报预览（Markdown 短句表格，可直接粘贴飞书 / 钉钉 / 周报）</span>
+          <textarea id="prp-preview" class="kte-textarea proj-report-textarea" rows="13" readonly></textarea>
+        </label>
+        <div class="cloud-btn-row">
+          <button class="ghost-btn" id="btn-prp-export-csv" type="button">导出明细表 (.csv)</button>
+          <button class="ghost-btn" id="btn-prp-export-md" type="button">导出文档 (.md)</button>
+          <button class="primary-btn" id="btn-prp-copy" type="button">一键复制汇报文本</button>
+        </div>
       </div>
     </div>
   </div>

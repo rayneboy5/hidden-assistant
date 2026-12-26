@@ -3998,3 +3998,93 @@ body[data-theme="dark"] .vault-tag { color: var(--tone-2); }
 }
 .vault-face-cam-bar span { flex: 0 0 auto; }
 .vault-face-cam-bar select { flex: 1; min-width: 0; height: 30px; font-size: 12px; }
+
+/* ── 扫描规则与跨电脑项目汇报 ─────────────────────────────── */
+.proj-device-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.proj-device-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #4338ca;
+  background: rgba(79, 70, 229, 0.1);
+  border: 1px solid rgba(79, 70, 229, 0.24);
+}
+body[data-theme="dark"] .proj-device-badge {
+  color: #a5b4fc;
+  background: rgba(99, 102, 241, 0.18);
+  border-color: rgba(129, 140, 248, 0.35);
+}
+.proj-wide-modal {
+  width: min(760px, 94vw);
+  max-height: 88vh;
+  overflow-y: auto;
+}
+.proj-rules-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.proj-roots-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.proj-root-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong, var(--line));
+  background: var(--surface-soft, var(--surface));
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.proj-rules-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-soft, rgba(127, 127, 127, 0.05));
+  font-size: 12px;
+}
+.proj-rule-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.proj-rule-item strong {
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.proj-rule-item span {
+  color: var(--ink-3);
+  line-height: 1.45;
+}
+.proj-report-filters {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.proj-report-kpis {
+  margin-bottom: 0;
+}
+.proj-report-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+}

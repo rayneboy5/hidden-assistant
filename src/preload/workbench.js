@@ -65,6 +65,11 @@ contextBridge.exposeInMainWorld('saintWorkbench', {
   kanbanRevealReport: (target) => ipcRenderer.invoke('workbench:kanban-reveal-report', target),
   projectsScan: (options) => ipcRenderer.invoke('workbench:projects-scan', options || {}),
   projectsPickRoot: () => ipcRenderer.invoke('workbench:projects-pick-root'),
+  projectsConfigGet: () => ipcRenderer.invoke('workbench:projects-config-get'),
+  projectsConfigSave: (patch) => ipcRenderer.invoke('workbench:projects-config-save', patch || {}),
+  projectsAddRoot: () => ipcRenderer.invoke('workbench:projects-add-root'),
+  projectsReport: (options) => ipcRenderer.invoke('workbench:projects-report', options || {}),
+  projectsExportReport: (payload) => ipcRenderer.invoke('workbench:projects-export-report', payload || {}),
   projectInitBridge: (payload) => ipcRenderer.invoke('workbench:project-init-bridge', payload || {}),
   projectOpenDir: (payload) => ipcRenderer.invoke('workbench:project-open-dir', payload || {}),
 

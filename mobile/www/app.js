@@ -9,7 +9,7 @@
  *   - Schema v3：任务看板与项目默认解耦，仅显式勾选「联动项目」才关联
  */
 
-const APP_VERSION = '2.5.3';
+const APP_VERSION = '2.6.0';
 const GITHUB_REPO = 'rayneboy5/hidden-assistant';
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -772,6 +772,10 @@ function renderProjects() {
           const subs = Array.isArray(p.subtasks) ? p.subtasks : [];
           const doneSubs = subs.filter((s) => s && s.status === 'done').length;
           const prog = Number(p.progress) || 0;
+          const devNames = p.devices && typeof p.devices === 'object'
+            ? Object.values(p.devices).map((d) => (d && (d.name || d.id)) || '').filter(Boolean)
+            : (p.lastDevice ? [p.lastDevice] : []);
+          const devText = devNames.length ? ` · 电脑：${devNames.join('/')}` : '';
           return `<div class="m-proj-card" data-open-proj="${esc(p.id)}">
             <div class="m-proj-head">
               <div><span class="m-badge">${esc(p.code)}</span><strong>${esc(p.name)}</strong></div>
@@ -780,7 +784,7 @@ function renderProjects() {
             <div class="m-prog-track"><div class="m-prog-fill" style="width:${prog}%"></div></div>
             <div class="m-kv"><b>阶段：</b>${esc(p.stage || '—')}</div>
             <div class="m-kv"><b>下一步：</b>${esc(p.nextStep || '—')}</div>
-            <div class="m-muted">子任务 ${doneSubs}/${subs.length} · 资料 ${(p.reports || []).length} 份</div>
+            <div class="m-muted">子任务 ${doneSubs}/${subs.length} · 资料 ${(p.reports || []).length} 份${esc(devText)}</div>
           </div>`;
         })
         .join('')
